@@ -147,7 +147,9 @@ $$C_{M\times N} = A_{M\times K} \times B_{K\times N}, \qquad C[i,j] = \sum_{k=0}
 - `!rst_n || clear`이면 누산값, 전달 데이터, 전달 valid를 모두 0으로 만든다. reset/clear는 MAC보다 우선한다.
 - 정상 동작에서는 A/B와 각 valid를 1사이클 지연해 전달한다.
 - `a_valid_in && b_valid_in`일 때만 현재 입력으로 MAC을 수행한다 (16비트 signed 곱 → 32비트 부호 확장 → 누산).
+- 부호 확장은 곱의 위쪽 16비트를 부호 비트로 채운다. 0으로 채우면 음수 곱이 큰 양수가 된다 (예: -5 = `0xFFFB`가 +65531).
 - 한쪽만 유효하면 데이터, valid 전달은 계속하고 누산값은 유지한다.
+- 전달 레지스터에는 조건을 두지 않는다. valid가 데이터와 함께 전달되어 다음 PE가 무효한 값을 무시하므로, 조건을 두면 MUX만 늘어난다.
 - PE 내부에는 ready/done 신호가 없다.
 
 ### 2.3 배열 (`RTL/systolic_array.v`)

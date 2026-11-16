@@ -1,0 +1,7 @@
+{
+  "responsive_phase_cases": 120,
+  "semantic_checks": "request addresses, response bytes and destinations, stored INT32 data, backpressure, signed/zero payloads, masked tail bytes, COMPUTE inactivity",
+  "page_errors": [],
+  "problems": [],
+  "screenshots": "tests/screenshots"
+}

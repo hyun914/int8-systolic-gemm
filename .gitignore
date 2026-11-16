@@ -11,3 +11,6 @@ __pycache__/
 
 # Editor
 .vscode/
+
+# Generated Sites deployment packages
+/sites/*.tar.gz

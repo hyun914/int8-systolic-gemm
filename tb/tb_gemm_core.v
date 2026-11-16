@@ -259,6 +259,13 @@ module tb_gemm_core;
         $finish;
     end
 
+`ifdef DUMP
+    initial begin
+        $dumpfile("build/core.vcd");
+        $dumpvars(0, tb_gemm_core);
+    end
+`endif
+
     // 무한 대기 방지 (100ms = 1000만 사이클)
     initial begin
         #100000000;

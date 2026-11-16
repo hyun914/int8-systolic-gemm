@@ -1,0 +1,47 @@
+{
+  "description": "Workspace RTL snapshot for GEMM Cycle Lab; SHA-256 covers exact RTL file bytes.",
+  "files": [
+    {
+      "name": "edge_feeder.v",
+      "path": "RTL/edge_feeder.v",
+      "sha256": "52b5223483490565f7fe57dc8912f7f6e95f274415e75d5c6cb27f0d6c70f415",
+      "bytes": 2486,
+      "lines": 47
+    },
+    {
+      "name": "load_seq.v",
+      "path": "RTL/load_seq.v",
+      "sha256": "0b5b0b3e35acc68f4d2066f2f5c5faf0af5d17c14e3b07274421ef540a793913",
+      "bytes": 4043,
+      "lines": 78
+    },
+    {
+      "name": "gemm_core.v",
+      "path": "RTL/gemm_core.v",
+      "sha256": "67fcfdb13a43d7cabc33575d702df63b0d5e903dd860db25bd26010fa0cd835f",
+      "bytes": 11079,
+      "lines": 333
+    },
+    {
+      "name": "bank_buffer.v",
+      "path": "RTL/bank_buffer.v",
+      "sha256": "4d1cd4813e32ee4e14a3e9fa3e82426b94fedfd920a76e8a04991ca482ece541",
+      "bytes": 2245,
+      "lines": 47
+    },
+    {
+      "name": "systolic_array.v",
+      "path": "RTL/systolic_array.v",
+      "sha256": "ae6cc4fe345f3197fdc1758ef3ea762b069e6810cd93d88c87cfe0f9392dd2de",
+      "bytes": 1871,
+      "lines": 62
+    },
+    {
+      "name": "PE.v",
+      "path": "RTL/PE.v",
+      "sha256": "441c4c12e34d4cfab1ac27d1f4bc70822dd2567e7281750737050ffddad3e758",
+      "bytes": 1431,
+      "lines": 52
+    }
+  ]
+}
