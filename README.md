@@ -4,6 +4,15 @@ INT8 Output-Stationary systolic array 기반 GEMM 코어를 RTL로 설계하고 
 
 > **핵심 질문**: PE를 늘리면 어떤 조건에서 성능이 개선되고, 어떤 조건에서는 개선 폭이 작아지는가?
 
+
+# Abstract
+" In on-device LLM inference, most of the computation is INT8 Matrix Multiplication in the Q,K,V,O projections and the FFN(Feed-Forward Network). 
+Edge NPUs, however, have limited memory bandwidth and often serve one request at a time, so adding more PEs does not always make them faster.
+To quantify this, I designed an INT8 systolic array GEMM(GEneral Matrix Multiplication) core in RTL and measured it on two synthetic workloads shaped like LLM prefill and decode. With 4x more PEs, prefill ran only 2.1x faster and decode only 1.2x. In contrast, a 16x wider memory read path made prefill 4.9x faster on the 4x4 array, assuming ideal memory.
+
+The bottleneck was data supply, not compute.
+
+
 ---
 
 ## 구현 내용
