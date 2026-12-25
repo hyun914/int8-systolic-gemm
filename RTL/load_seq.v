@@ -27,8 +27,8 @@ module load_seq #(
     input  wire [AW-1:0] a_start,     // A[i0][0]의 주소
     input  wire [AW-1:0] b_start,     // B[0][j0]의 주소 (전치 배치에서 j0열의 시작)
     output reg           phase_b,     // 0: A 단계, 1: B 단계
-    output reg  [15:0]   lane,        // bank 번호 (A 단계 r, B 단계 c). 필요한 폭은 log2(max(ROWS, COLS))비트 (README 7.1절)
-    output reg  [15:0]   k,           // 이 beat의 첫 칸 번호 0 .. K-1. 필요한 폭은 log2(K_MAX)비트 (README 7.1절)
+    output reg  [15:0]   lane,        // bank 번호 (A 단계 r, B 단계 c). 필요한 폭은 log2(max(ROWS, COLS))비트
+    output reg  [15:0]   k,           // 이 beat의 첫 칸 번호 0 .. K-1. 필요한 폭은 log2(K_MAX)비트
     output wire [15:0]   cnt,         // 이 beat에서 쓸모 있는 바이트 수 1 .. W
     output reg  [AW-1:0] addr,
     output reg           finished

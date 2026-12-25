@@ -5,7 +5,7 @@
 //
 // 필요한 이유: PE(r,c)에서 A[r][k]와 B[k][c]가 같은 사이클에 만나려면 행(열) i가 i사이클 늦게 들어가야 한다 (skew).
 // - lane i (A쪽이면 행, B쪽이면 열)는 COMPUTE 사이클 t에 k = t - i 번째 칸을 읽는다.
-//   이 "- i"가 skew이고, 공용 카운터 t 하나로 만든다 (지연 레지스터 방식과의 비교는 README 7.3절).
+//   이 "- i"가 skew이고, 공용 카운터 t 하나로 만든다.
 // - 0 <= k < K이고 i < lanes_valid일 때만 유효하다. 경계 타일의 padding lane은 valid=0으로 두어 배열에 넣지 않는다.
 // - 주소는 조합으로 같은 사이클에 bank로 간다. bank 읽기가 1사이클 걸리므로 valid도 1사이클 늦춰 데이터와 맞춘다.
 module edge_feeder #(
