@@ -13,12 +13,7 @@
 
 The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **37%**, to 1.01x.
 
-```mermaid
-flowchart LR
-  M[(Memory)] -->|LOAD| B[A / B buffers]
-  B -->|skewed INT8| S[Systolic array<br/>4x4 or 8x8]
-  S -->|STORE INT32| M
-```
+![GEMM core FSM and architecture](images/architecture.png)
 
 *Synthetic prefill-shaped workload (M, N, K) = (32, 64, 64), RTL simulation with ideal memory. Area after placement, Sky130.*
 
