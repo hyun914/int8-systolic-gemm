@@ -11,7 +11,7 @@
 
 
 
-// state == compute에서 동작. gemm_core.v 192.181
+// gemm_core의 state가 ST_COMPUTE일 때 동작 (active 입력)
 // 배열 edge에 들어갈 타이밍을 정함
 module edge_feeder #(
     parameter NLANE = 4,                     // lane 수 (A쪽 ROWS, B쪽 COLS)
