@@ -28,8 +28,14 @@ module load_seq #(
 
     wire [15:0] k_left    = k_len - k;                       // 이 행(열)에 남은 원소 수
     wire        last_k    = (k_left <= W);                   // 이 beat가 이 행(열)의 마지막
+    // 현재 lane이 이번 단계의 마지막 유효 bank인지 판단한다. lane 번호는 0부터 시작한다.
+    // phase_b=0(A): 마지막 행은 rows_valid-1, phase_b=1(B): 마지막 열은 cols_valid-1.
+    // 이 lane의 마지막 beat까지 처리하면 A 단계는 B로 넘어가고, B 단계는 finished=1이 된다.
     wire        last_lane = phase_b ? (lane == cols_valid - 1) : (lane == rows_valid - 1);
 
+    // 이번 beat에서 bank에 실제로 쓸 바이트 수 = min(W, k_left).
+    // 마지막 beat는 남은 k_left개만 쓰고, 그 전 beat는 W개를 모두 쓴다.
+    // 예: K=5, W=4일 때 k=4이면 cnt=1. 코어는 나머지 3바이트를 쓰지 않도록 mask를 만든다.
     assign cnt = last_k ? k_left : W;
 
     always @(posedge clk) begin

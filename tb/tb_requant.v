@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 
 module tb_requant;
-    parameter NUM = 1;          // vector 수 (script에서 정함)
+    parameter NUM = 1;           // vector 수 (script에서 정함)
     reg [63:0] vec[0:NUM-1];     // acc(32) mult(16) shift(8) ans(8)
 
     reg signed [31:0] acc_in;

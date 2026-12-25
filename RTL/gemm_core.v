@@ -87,12 +87,13 @@ module gemm_core #(
 
     wire [AW-1:0] a_start = base_a_r + i0 * k_r;
     wire [AW-1:0] b_start = base_b_r + j0 * k_r;
+    //wire [AW-1:0] c_start = base_c_r + (i0 * n_r + j0) * 4;
     wire [1:0]    c_shift = int8_en_r ? 2'd0 : 2'd2; // 한 칸 크기 1byte
     wire [AW-1:0] c_start = base_c_r + ((i0 * n_r + j0) << c_shift);
 
     wire seq_init = (state == ST_SETUP);
 
-    wire          req_fire = rd_req_valid && rd_req_ready;
+    wire          req_fire = rd_req_valid && rd_req_ready; // req 하나가 성립하는 조건
     wire [AW-1:0] req_addr;
     wire          req_finished;
 
@@ -236,11 +237,15 @@ module gemm_core #(
     reg  [AW-1:0] st_addr;
     reg  [AW-1:0] st_row;
 
-    wire st_fire = wr_valid && wr_ready;
-    wire st_last = (st_r == rows_valid - 1) && (st_c == cols_valid - 1);
+    wire st_fire = wr_valid && wr_ready;        // wr 성립 조건
+    wire st_last = (st_r == rows_valid - 1) && (st_c == cols_valid - 1); 
+    // 타일의 마지막 유효 원소인지 여부
+    // st_r: 메모리에 쓰고 있는 PE의 행
+    // st_c:          "            열
 
     assign wr_valid = (state == ST_STORE);
-    assign wr_addr  = st_addr;
+    assign wr_addr  = st_addr;                                  //내보내는 주소
+    //assign wr_data  = acc_out[(st_r*COLS + st_c)*32 +: 32];   기존 32bit으로 output
     
     wire signed [31:0] st_acc = acc_out[(st_r*COLS + st_c)*32 +: 32]; //기존 output-> st_acc
     wire signed [7:0]  st_q;

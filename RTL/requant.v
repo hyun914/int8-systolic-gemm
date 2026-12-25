@@ -5,10 +5,8 @@ you can control "mult" bit width -> check scale maximum error
 
 */
 
-
-
 module requant #(
-    parameter MULT_W = 16
+    parameter MULT_W = 16                   // mult를 몇 b으로 만들 지. 클수록 err작아지지만 hw는 커진다.
 )(
     input wire signed [31:0] acc_in,        // PE acc_out
     input wire signed [MULT_W-1:0] mult,    
@@ -22,7 +20,9 @@ module requant #(
     wire signed [PW-1:0] scaled; //if shift ==0 -> bit(product) = bit(scaled)
 
     assign product  = acc_in * mult;
-    assign rounding = (shift == 5'd0) ? 32'sd0 : (32'sd1 <<<(shift - 5'd1));
+    assign rounding = (shift == 5'd0) ? 32'sd0 : (32'sd1 <<<(shift - 5'd1)); 
+    // shift가 0이면 2^0, 1로나눈다는 뜻이라 rounding 필요없음.
+    // shift가 2이면 2^2, 4로 나누고 나머지가 최대 3임
     assign scaled   = (product+rounding) >>> shift;
 
     assign q_out = (scaled > 48'sd127)  ? 8'h7F:
