@@ -19,6 +19,8 @@ The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **
 
 ![GEMM core FSM and architecture](images/architecture.png)
 
+The diagram shows INT32 output. With INT8 output, each result passes through `requant` before it is written.
+
 The core splits the output C into tiles of the array size. For each tile it runs LOAD → COMPUTE → STORE in order.
 
 | Block | Role |
@@ -27,6 +29,7 @@ The core splits the output C into tiles of the array size. For each tile it runs
 | `bank_buffer` | Holds one tile of A (per row) and B (per column) |
 | `edge_feeder` | Delays each row and column so matching values meet in the same PE |
 | `systolic_array`, `PE` | INT8 multiply, INT32 accumulate |
+| `requant` | Scales, rounds and clamps an INT32 result to INT8 before the write |
 | `gemm_core` | State machine, tile control, result write |
 
 **Output-stationary dataflow**
@@ -35,6 +38,8 @@ The core splits the output C into tiles of the array size. For each tile it runs
 - Cost in this core: A and B are read again for every tile.
 
 **Accumulator width:** The worst-case sum is (-128) x (-128) x 64 = 2^20, which needs 22 bits. INT32 cannot overflow for K ≤ 64.
+
+**Output format:** Each command selects INT32 or INT8 output. INT8 output writes 4x less data. The cycle count is the same, because one result is still written per cycle.
 
 ## 3. Analysis
 
@@ -78,7 +83,8 @@ For (1, 64, 64), only one row of the array works. 4x PEs gives 1.20x at a 1-byte
 - Workloads are small synthetic matrices, not a full LLM.
 - Speedups assume ideal memory. The cost of external memory is not included.
 - K is limited to 64. There is no K splitting, double buffering or AXI interface.
-- Output is INT32. Conversion back to INT8 is not implemented.
+- INT8 output uses one scale per command. Per-channel scales are not supported.
+- Area was measured before `requant` was added, so it does not include that block.
 - Buffers are flip-flops, not SRAM. Results are before clock tree and routing, and power was not analyzed.
 
 ## 6. How to Run
@@ -89,6 +95,8 @@ Requires Icarus Verilog 12 and Python 3.
 python scripts/run_array_tests.py
 python scripts/run_core_tests.py
 python scripts/run_core_tests.py --lat 3 --width 8 --stall 25
+python scripts/run_core_tests.py --int8
+python scripts/run_requant_tests.py
 ```
 
 Area and timing (needs Docker, about 30 minutes):
