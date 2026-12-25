@@ -8,8 +8,8 @@
 
 | Change | Speedup | Area |
 |---|---|---|
-| 4x PEs (4x4 → 8x8, 1-byte read) | 2.06x | 2.61x |
-| 16x read width (1 → 16 bytes, 4x4) | **4.93x** | **1.01x** |
+| **4x** PEs (4x4 → 8x8, 1-byte read) | 2.06x | 2.61x |
+| **16x** read width (1 → 16 bytes, 4x4) | **4.93x** | **1.01x** |
 
 The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **37%**, to 1.01x.
 
