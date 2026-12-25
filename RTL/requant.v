@@ -1,28 +1,26 @@
 `timescale 1ns/1ps
 
-/*
-you can control "mult" bit width -> check scale maximum error
-
-*/
-
+// requant : INT32 누산값 하나를 INT8로 줄이는 조합 회로
+//
+// q_out = clamp((acc_in * mult + 2^(shift-1)) >>> shift, -128, 127)
+// scale = mult / 2^shift이고, 2^(shift-1)은 반올림용이다 (shift = 0이면 더하지 않는다).
+// MULT_W가 크면 scale 오차가 줄고 곱셈기가 커진다 (비트 폭 근거는 README 7.9절).
 module requant #(
-    parameter MULT_W = 16                   // mult를 몇 b으로 만들 지. 클수록 err작아지지만 hw는 커진다.
+    parameter MULT_W = 16
 )(
-    input wire signed [31:0] acc_in,        // PE acc_out
-    input wire signed [MULT_W-1:0] mult,    
-    input wire        [4:0]  shift,         // 2^shift
-    output wire signed [7:0] q_out          // quantization output. INT8
+    input wire signed [31:0] acc_in,
+    input wire signed [MULT_W-1:0] mult,
+    input wire        [4:0]  shift,
+    output wire signed [7:0] q_out
 );
 
     localparam PW = 32 + MULT_W;
-    wire signed [PW-1:0] product;    
-    wire signed [31:0] rounding;    
-    wire signed [PW-1:0] scaled; //if shift ==0 -> bit(product) = bit(scaled)
+    wire signed [PW-1:0] product;
+    wire signed [31:0] rounding;         // signed여야 한다. unsigned면 식 전체가 unsigned가 된다
+    wire signed [PW-1:0] scaled;         // shift = 0이면 product의 크기가 그대로 남는다
 
     assign product  = acc_in * mult;
-    assign rounding = (shift == 5'd0) ? 32'sd0 : (32'sd1 <<<(shift - 5'd1)); 
-    // shift가 0이면 2^0, 1로나눈다는 뜻이라 rounding 필요없음.
-    // shift가 2이면 2^2, 4로 나누고 나머지가 최대 3임
+    assign rounding = (shift == 5'd0) ? 32'sd0 : (32'sd1 <<<(shift - 5'd1));
     assign scaled   = (product+rounding) >>> shift;
 
     assign q_out = (scaled > 48'sd127)  ? 8'h7F:

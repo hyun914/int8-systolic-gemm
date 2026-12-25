@@ -8,11 +8,6 @@
 //   이 "- i"가 skew이고, 공용 카운터 t 하나로 만든다 (지연 레지스터 방식과의 비교는 README 7.3절).
 // - 0 <= k < K이고 i < lanes_valid일 때만 유효하다. 경계 타일의 padding lane은 valid=0으로 두어 배열에 넣지 않는다.
 // - 주소는 조합으로 같은 사이클에 bank로 간다. bank 읽기가 1사이클 걸리므로 valid도 1사이클 늦춰 데이터와 맞춘다.
-
-
-
-// gemm_core의 state가 ST_COMPUTE일 때 동작 (active 입력)
-// 배열 edge에 들어갈 타이밍을 정함
 module edge_feeder #(
     parameter NLANE = 4,                     // lane 수 (A쪽 ROWS, B쪽 COLS)
     parameter AW    = 6                      // bank 안 주소 폭

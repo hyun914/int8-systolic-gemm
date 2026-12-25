@@ -8,19 +8,18 @@ module systolic_array #(
     input  wire                    clk,
     input  wire                    rst_n,
     input  wire                    clear,
-    input  wire [ROWS*8-1:0]       a_in, // INT8씩, 총 ROWS 개라서.
+    input  wire [ROWS*8-1:0]       a_in, // INT8
     input  wire [ROWS-1:0]         a_valid_in,
     input  wire [COLS*8-1:0]       b_in,
     input  wire [COLS-1:0]         b_valid_in,
-    
     output wire [ROWS*COLS*32-1:0] acc_out
 );
 
 
 /*
 a_h : a-horizontal : 가로로 흐르는 A 데이터 INT8
-av_h: a의 valid
-b_v : b-vertical INT8
+av_h : a의 valid
+b_v: b-vertical INT8
 
 a_out을 a_in에 직접 꽃을 수 없다.
 */
@@ -32,11 +31,11 @@ a_out을 a_in에 직접 꽃을 수 없다.
 
 
 
-    genvar r, c; 
+    genvar r, c;
     generate
 
         for(r=0; r<ROWS; r= r+1) begin: g_a_edge
-            assign a_h[r][0] = a_in[r*8+:8]; // a_in data 삽입
+            assign a_h[r][0] = a_in[r*8+:8];
             assign av_h[r][0]= a_valid_in[r];
         end
 

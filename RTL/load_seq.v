@@ -1,10 +1,18 @@
 `timescale 1ns/1ps
 
-// load_seq.
-// LOAD: MEM->BANK 사이에 존재하는 hw module
-// 몇 번째 바이트를 옮길 차례인지 세는 카운터
-// 메모리 몇 번 칸에서 읽어올지, 몇 번 bank의 몇 번째 칸에 넣을지.
-
+// load_seq : LOAD 동안 "지금 차례인 메모리 beat"를 세는 카운터
+//
+// 출력 하나로 두 가지를 알려 준다: 메모리에서 어디를 읽을지(addr), bank의 어디에 넣을지(phase_b, lane, k, cnt).
+//   A 단계: r = 0 .. rows_valid-1, k = 0, W, 2W, .. < K   (A[i0+r][k ..])
+//   B 단계: c = 0 .. cols_valid-1, k = 0, W, 2W, .. < K   (B[k ..][j0+c], B는 전치(N x K)로 저장되어 있다)
+// A 타일의 행들과 B 타일의 열들은 메모리에서 K바이트씩 이어져 있으므로, 두 단계 모두 k가 안쪽 루프이고
+// beat 하나(W바이트)는 bank 하나의 연속된 칸 k .. k+cnt-1로 들어간다.
+// 행(열)마다 마지막 beat는 K의 나머지만 쓸모 있다 (cnt = min(W, K - k)). 그래서 행(열)마다 beat는 ceil(K/W)개다.
+// step이 1인 사이클이 끝나면 다음 beat로 넘어가고, 마지막 beat를 지나면 finished가 1이 된다.
+//
+// 코어는 이 모듈을 두 개 쓴다. 요청 쪽은 요청이 받아들여질 때, 응답 쪽은 응답이 올 때 한 칸씩 진행한다.
+// 메모리가 요청 순서대로 응답한다고 가정하므로 두 순서가 1:1로 맞고, 응답 쪽 출력이 돌아온 beat의 bank와 칸을 알려 준다.
+// 그래서 메모리 지연이 몇 사이클이든 요청 정보를 따로 담아 둘 FIFO가 필요 없다.
 module load_seq #(
     parameter AW = 16,
     parameter W  = 1                  // 메모리 읽기 beat 하나의 바이트 수
@@ -28,14 +36,8 @@ module load_seq #(
 
     wire [15:0] k_left    = k_len - k;                       // 이 행(열)에 남은 원소 수
     wire        last_k    = (k_left <= W);                   // 이 beat가 이 행(열)의 마지막
-    // 현재 lane이 이번 단계의 마지막 유효 bank인지 판단한다. lane 번호는 0부터 시작한다.
-    // phase_b=0(A): 마지막 행은 rows_valid-1, phase_b=1(B): 마지막 열은 cols_valid-1.
-    // 이 lane의 마지막 beat까지 처리하면 A 단계는 B로 넘어가고, B 단계는 finished=1이 된다.
     wire        last_lane = phase_b ? (lane == cols_valid - 1) : (lane == rows_valid - 1);
 
-    // 이번 beat에서 bank에 실제로 쓸 바이트 수 = min(W, k_left).
-    // 마지막 beat는 남은 k_left개만 쓰고, 그 전 beat는 W개를 모두 쓴다.
-    // 예: K=5, W=4일 때 k=4이면 cnt=1. 코어는 나머지 3바이트를 쓰지 않도록 mask를 만든다.
     assign cnt = last_k ? k_left : W;
 
     always @(posedge clk) begin

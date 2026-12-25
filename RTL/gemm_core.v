@@ -1,99 +1,101 @@
 `timescale 1ns/1ps
 
-
-
+// gemm_core : INT8 Output-Stationary GEMM 코어 (S2)
+//
+// C[M x N] = A[M x K] x B[K x N]을 ROWS x COLS 출력 타일 단위로 계산한다.
+// 타일마다 SETUP -> LOAD -> COMPUTE -> STORE를 순서대로 실행하고, 단계끼리 겹치지 않는다.
+// 타일 순서: i(행 타일) 바깥, j(열 타일) 안쪽. 타일마다 A와 B를 새로 읽는다 (재사용 정책 P0).
+//
+// 메모리 배치 (바이트 주소, 빈칸 없음)
+//   A[i][k] = base_a + i*K + k          INT8, row-major (M x K)
+//   B[k][j] = base_b + j*K + k          INT8, 전치 배치 (N x K): 열마다 k가 이어진다
+//   C[i][j] = base_c + (i*N + j)*4      INT32, little-endian (int8_en = 0)
+//   C[i][j] = base_c + i*N + j          INT8, requant한 결과 (int8_en = 1)
+//
+// 메모리 인터페이스 (읽기는 RD_BYTES바이트/beat, 쓰기는 결과 1개/beat)
+//   읽기 요청 : rd_req_valid, rd_req_ready, rd_req_addr  (rd_req_addr부터 연속 RD_BYTES바이트)
+//   읽기 응답 : rd_rsp_valid, rd_rsp_data  (요청 순서대로 돌아오고, 코어는 항상 받는다.
+//               rd_rsp_data[j*8 +: 8] = 주소 rd_req_addr+j의 바이트. 행(열)의 마지막 beat는 앞쪽 일부만 쓴다)
+//   쓰기      : wr_valid, wr_ready, wr_addr, wr_data, wr_strb  (wr_strb[i] = 1인 바이트만 wr_addr+i에 쓴다)
 module gemm_core #(
-    parameter ROWS     = 4,            // PE array ROW: bank A 갯수
-    parameter COLS     = 4,            // PE array COL: bank B 갯수
-    parameter K_MAX    = 64,           // (M, K) x (K, N), 지원하는 K의 최댓값 (= bank 하나의 칸 수)
-    parameter AW       = 16,           // Memory address bit. 2^16 = 64KB
-    parameter MULT_W   = 16,           // requant mult bit 수
-    parameter RD_BYTES = 1             // MEM -> Bank 이동하는 데이터 단위 (byte)
-)
-
-/*
-    gemm_core가 바깥과 연결되는 wire 목록
-*/
-(
+    parameter ROWS     = 4,
+    parameter COLS     = 4,
+    parameter K_MAX    = 64,             // 버퍼에 담을 수 있는 최대 K
+    parameter AW       = 16,             // 메모리 바이트 주소 폭
+    parameter MULT_W   = 16,             // requant mult 폭
+    parameter RD_BYTES = 1               // 메모리 읽기 beat 하나의 바이트 수 W
+)(
     input  wire          clk,
     input  wire          rst_n,
 
-    input  wire          start,         // core가 IDLE일 때 1cycle 동안 start==1이면 시작
-    input  wire [15:0]   m_len,         // 결과 C의 행
-    input  wire [15:0]   n_len,         // 결과 C의 열
-    input  wire [15:0]   k_len,         // 이번 계산의 K (<= KMAX)
-    input  wire [AW-1:0] base_a,        // A Memory base address (100)
-    input  wire [AW-1:0] base_b,        // B Memory base address (200)
-    input  wire [AW-1:0] base_c,        // C를 저장할 Memory base address (1000)
-
-    input  wire          int8_en,       // 1: INT8, 0: IN32
-    input  wire signed [MULT_W-1:0] mult, 
+    // 명령
+    input  wire          start,          // IDLE에서 1사이클 펄스
+    input  wire [15:0]   m_len,
+    input  wire [15:0]   n_len,
+    input  wire [15:0]   k_len,          // 1 <= K <= K_MAX
+    input  wire [AW-1:0] base_a,
+    input  wire [AW-1:0] base_b,
+    input  wire [AW-1:0] base_c,
+    input  wire          int8_en,        // C 저장 형식. 1: INT8 (requant), 0: INT32
+    input  wire signed [MULT_W-1:0] mult, // requant scale = mult / 2^shift
     input  wire [4:0]    shift,
-    output wire          busy,          // Core -> TB (IDLE일 때 0, 아니면 1)
-    output wire          done,          // C의 결과를 메모리에 쓴 뒤, 1로 변하고 다음 사이클에서 끝
+    output wire          busy,
+    output wire          done,           // 마지막 결과를 쓴 다음 사이클에 1사이클 펄스
 
+    // 메모리 읽기
+    input  wire          rd_req_ready,
+    output wire          rd_req_valid,
+    output wire [AW-1:0] rd_req_addr,
+    input  wire          rd_rsp_valid,
+    input  wire [RD_BYTES*8-1:0] rd_rsp_data,
 
-
-// External Memory (메모리와 주고받는 신호들 모음)
-    // read
-        // request
-    input  wire                  rd_req_ready,  // core가 데이터 읽기 요청 받을 준비 READY (MEM
-    output wire                  rd_req_valid,  // 데이터 읽기 요청 (core->MEM)
-    output wire [AW-1:0]         rd_req_addr,   // 읽을 데이터의 a
-        // response
-    input  wire                  rd_rsp_valid,  // 요청한 데이터 도착 여부
-    input  wire [RD_BYTES*8-1:0] rd_rsp_data,   // 도착한 데이터
-
-    // write
-    input  wire          wr_ready,              // 쓸 준비
-
-    output wire          wr_valid,              // 쓰기 요청
-    output wire [AW-1:0] wr_addr,               // 쓸 메모리 주소 위치
-    output wire [31:0]   wr_data,               // 쓸 데이터
-    output wire [3:0]    wr_strb                // 4byte 중 실제로 쓸 byte 표시
+    // 메모리 쓰기
+    input  wire          wr_ready,
+    output wire          wr_valid,
+    output wire [AW-1:0] wr_addr,
+    output wire [31:0]   wr_data,
+    output wire [3:0]    wr_strb         // 유효한 바이트. INT32: 1111, INT8: 0001
 );
 
+    localparam BAW = $clog2(K_MAX);      // bank 칸 주소 폭
+    localparam LW  = $clog2(RD_BYTES);   // bank word 안 바이트 번호 폭 (RD_BYTES는 2의 거듭제곱)
 
+    // 상태 흐름: IDLE -> SETUP -> LOAD -> COMPUTE -> STORE -> (다음 타일이면 SETUP, 마지막 타일이면 DONE) -> IDLE
+    localparam [2:0] ST_IDLE    = 3'd0,  // 명령을 기다린다
+                     ST_SETUP   = 3'd1,  // 타일 시작: 누산기 clear, load_seq 초기화 (1사이클)
+                     ST_LOAD    = 3'd2,  // A, B 타일을 bank로 읽어 온다
+                     ST_COMPUTE = 3'd3,  // bank에서 skew를 걸어 systolic array에 공급한다
+                     ST_STORE   = 3'd4,  // 유효한 결과만 메모리에 쓴다
+                     ST_DONE    = 3'd5;  // done 펄스 (1사이클)
+    reg [2:0]    state;
 
-    localparam BAW = $clog2(K_MAX);             // bank 칸 번호를 나타내는 비트 수
-    localparam LW  = $clog2(RD_BYTES);          // W= 1일 때, 한 번에 읽은 바이트들을 구분하는 번호의 비트 수
-
-
-    // Core의 상태 (IDLE-SETUP-LOAD-Compute-Store-Done)
-    localparam [2:0] ST_IDLE    = 3'd0,             // 명령 기다리는 단계. start=1이 되면 입력값 reg에 복사하고 다음 cycle에 SETUP으로 감
-                     ST_SETUP   = 3'd1,             // load_seq 초기화, PE 누산값 0 (1cycle)
-                     ST_LOAD    = 3'd2,             // MEM -> Bank
-                     ST_COMPUTE = 3'd3,             // Bank -> PE
-                     ST_STORE   = 3'd4,             // C -> MEM
-                     ST_DONE    = 3'd5;             // done == 1 (1cycle)
-    reg [2:0]    state;                             // 위의 상태를 저장하는 reg
-    reg [15:0]   m_r, n_r, k_r;                     // IDLE, start==1 일 때, m,n,k의 값을 임시 저장
-    reg [AW-1:0] base_a_r, base_b_r, base_c_r;      //                      base_address 임시 저장
+    // 명령 레지스터 (start에서 받아 둔다. 이후 명령 입력이 바뀌어도 영향 없음)
+    reg [15:0]   m_r, n_r, k_r;
+    reg [AW-1:0] base_a_r, base_b_r, base_c_r;
     reg          int8_en_r;
     reg signed [MULT_W-1:0] mult_r;
-    reg [4:0]               shift_r;
+    reg [4:0]    shift_r;
 
-    // ---
-    // Tile 위치, 크기, 메모리 시작 주소 결정
-    // ----
-    reg [15:0] i0, j0;                      // tile 기준 C의 행/열 번호
+    // 현재 타일의 시작 위치: C[i0 .. i0+ROWS-1][j0 .. j0+COLS-1]
+    reg [15:0] i0, j0;
 
-    // 
-    wire [15:0] rows_left  = m_r - i0;      // 해당 타일 기준, 실제 데이터 계산을 위해 몇 행이 남았는가  
-    wire [15:0] cols_left  = n_r - j0;      // 몇 열이 남았는가?
+    // 경계 타일이면 유효 행/열 수가 ROWS, COLS보다 작다
+    wire [15:0] rows_left  = m_r - i0;
+    wire [15:0] cols_left  = n_r - j0;
     wire [15:0] rows_valid = (rows_left < ROWS) ? rows_left : ROWS;
     wire [15:0] cols_valid = (cols_left < COLS) ? cols_left : COLS;
     wire        last_tile  = (i0 + ROWS >= m_r) && (j0 + COLS >= n_r);
 
+    // 타일 시작 주소: A[i0][0], B[0][j0], C[i0][j0]
     wire [AW-1:0] a_start = base_a_r + i0 * k_r;
     wire [AW-1:0] b_start = base_b_r + j0 * k_r;
-    //wire [AW-1:0] c_start = base_c_r + (i0 * n_r + j0) * 4;
-    wire [1:0]    c_shift = int8_en_r ? 2'd0 : 2'd2; // 한 칸 크기 1byte
+    wire [1:0]    c_shift = int8_en_r ? 2'd0 : 2'd2;   // C 원소 크기 = 2^c_shift바이트 (INT8 1, INT32 4)
     wire [AW-1:0] c_start = base_c_r + ((i0 * n_r + j0) << c_shift);
 
+    // LOAD: 요청 순서와 응답 순서
     wire seq_init = (state == ST_SETUP);
 
-    wire          req_fire = rd_req_valid && rd_req_ready; // req 하나가 성립하는 조건
+    wire          req_fire = rd_req_valid && rd_req_ready;
     wire [AW-1:0] req_addr;
     wire          req_finished;
 
@@ -123,7 +125,7 @@ module gemm_core #(
     wire        rsp_phase_b;
     wire [15:0] rsp_lane;
     wire [15:0] rsp_k;
-    wire [15:0] rsp_cnt;
+    wire [15:0] rsp_cnt;                 // 이번 응답 beat에서 쓸모 있는 바이트 수
     wire        rsp_finished;
 
     load_seq #(.AW(AW), .W(RD_BYTES))
@@ -145,12 +147,16 @@ module gemm_core #(
         .finished(rsp_finished)
     );
 
+    // 입력 버퍼: A는 행마다 bank 하나, B는 열마다 bank 하나
+    // bank 안 주소는 k이다: A bank r의 k번 칸 = A[i0+r][k], B bank c의 k번 칸 = B[k][j0+c]
+    // 응답 beat 하나는 bank 하나의 word rsp_k / RD_BYTES에 한 번에 쓴다 (rsp_k는 항상 RD_BYTES의 배수)
     localparam [ROWS-1:0] ONE_A = 1;
     localparam [COLS-1:0] ONE_B = 1;
 
     wire [ROWS-1:0] a_wr_en = (rsp_fire && !rsp_phase_b) ? (ONE_A << rsp_lane) : {ROWS{1'b0}};
     wire [COLS-1:0] b_wr_en = (rsp_fire &&  rsp_phase_b) ? (ONE_B << rsp_lane) : {COLS{1'b0}};
 
+    // beat의 앞쪽 rsp_cnt바이트만 쓴다 (행(열)의 마지막 beat는 K의 나머지만큼)
     wire [BAW-LW-1:0]   rsp_word = rsp_k[BAW-1:LW];
     wire [RD_BYTES-1:0] rsp_mask;
     genvar mj;
@@ -187,9 +193,12 @@ module gemm_core #(
         .rd_data(b_rd_data)
     );
 
-    reg  [15:0] t;
+    // COMPUTE: bank 읽기 주소와 valid를 skew 규칙대로 만들어 배열에 공급한다
+    reg  [15:0] t;                       // COMPUTE 사이클 번호
     wire computing = (state == ST_COMPUTE);
 
+    // bank 읽기 1사이클 때문에 배열이 보는 skew 시간은 t-1이다.
+    // 마지막 MAC은 배열 시간 K+ROWS+COLS-3, 즉 t = K+ROWS+COLS-2에서 일어난다.
     wire [15:0] t_last = k_r + ROWS + COLS - 2;
 
     wire [ROWS-1:0] a_valid;
@@ -200,7 +209,7 @@ module gemm_core #(
         .clk(clk),
         .rst_n(rst_n),
         .active(computing),
-        .t(t), 
+        .t(t),
         .k_len(k_r),
         .lanes_valid(rows_valid),
         .rd_addr(a_rd_addr),
@@ -212,7 +221,7 @@ module gemm_core #(
         .clk(clk),
         .rst_n(rst_n),
         .active(computing),
-        .t(t), 
+        .t(t),
         .k_len(k_r),
         .lanes_valid(cols_valid),
         .rd_addr(b_rd_addr),
@@ -221,7 +230,7 @@ module gemm_core #(
 
     wire [ROWS*COLS*32-1:0] acc_out;
 
-    systolic_array #(.ROWS(ROWS), .COLS(COLS)) 
+    systolic_array #(.ROWS(ROWS), .COLS(COLS))
     u_array (
         .clk(clk),
         .rst_n(rst_n),
@@ -233,34 +242,33 @@ module gemm_core #(
         .acc_out(acc_out)
     );
 
+    // STORE: PE(r,c)의 acc를 C[i0+r][j0+c]에 쓴다 (r < rows_valid, c < cols_valid만)
     reg  [15:0]   st_r, st_c;
-    reg  [AW-1:0] st_addr;
-    reg  [AW-1:0] st_row;
+    reg  [AW-1:0] st_addr;               // 지금 쓸 원소의 주소
+    reg  [AW-1:0] st_row;                // 지금 행의 첫 원소 주소
 
-    wire st_fire = wr_valid && wr_ready;        // wr 성립 조건
-    wire st_last = (st_r == rows_valid - 1) && (st_c == cols_valid - 1); 
-    // 타일의 마지막 유효 원소인지 여부
-    // st_r: 메모리에 쓰고 있는 PE의 행
-    // st_c:          "            열
+    wire st_fire = wr_valid && wr_ready;
+    wire st_last = (st_r == rows_valid - 1) && (st_c == cols_valid - 1);
 
     assign wr_valid = (state == ST_STORE);
-    assign wr_addr  = st_addr;                                  //내보내는 주소
-    //assign wr_data  = acc_out[(st_r*COLS + st_c)*32 +: 32];   기존 32bit으로 output
-    
-    wire signed [31:0] st_acc = acc_out[(st_r*COLS + st_c)*32 +: 32]; //기존 output-> st_acc
+    assign wr_addr  = st_addr;
+
+    // 고른 결과 하나를 INT8로 저장할 때만 requant를 거친다 (조합 회로라 사이클이 늘지 않는다)
+    wire signed [31:0] st_acc = acc_out[(st_r*COLS + st_c)*32 +: 32];
     wire signed [7:0]  st_q;
 
     requant #(.MULT_W(MULT_W))
     u_requant (
-        .acc_in(st_acc), // 기존 막 연산 끝낸 systolic array 32b. 
-        .mult(mult_r),  
+        .acc_in(st_acc),
+        .mult(mult_r),
         .shift(shift_r),
         .q_out(st_q)
     );
-    
+
     assign wr_strb = int8_en_r ? 4'b0001 : 4'b1111;
     assign wr_data = int8_en_r ? {24'd0, st_q} : st_acc;
 
+    // 상태 전이
     always @(posedge clk) begin
         if (!rst_n) begin
             state    <= ST_IDLE;
@@ -304,6 +312,7 @@ module gemm_core #(
                 end
 
                 ST_LOAD: begin
+                    // 마지막 응답까지 bank에 쓰고 나면 COMPUTE로
                     if (rsp_finished) begin
                         t     <= 16'd0;
                         state <= ST_COMPUTE;
@@ -327,6 +336,7 @@ module gemm_core #(
                             if (last_tile) begin
                                 state <= ST_DONE;
                             end else begin
+                                // 다음 타일: j를 먼저 늘리고, 행 끝이면 i로 넘어간다
                                 if (j0 + COLS < n_r) begin
                                     j0 <= j0 + COLS;
                                 end else begin
@@ -336,6 +346,7 @@ module gemm_core #(
                                 state <= ST_SETUP;
                             end
                         end else if (st_c == cols_valid - 1) begin
+                            // 다음 행: C의 한 행은 N개 원소
                             st_c    <= 16'd0;
                             st_r    <= st_r + 1'b1;
                             st_row  <= st_row + (n_r << c_shift);
