@@ -6,10 +6,10 @@
 - **Question:** If we add more PEs, does the core get proportionally faster?
 - **Answer:** No. Loading and storing data do not scale with the PE count.
 
-| Change | Speedup | Area |
-|---|---|---|
-| **4x** PEs (4x4 → 8x8, 1-byte read) | 2.06x | 2.61x |
-| **16x** read width (1 → 16 bytes, 4x4) | **4.93x** | **1.01x** |
+| Change | Baseline | Speedup | Area |
+|---|---|---|---|
+| **4x** PEs (4x4 → 8x8, 1-byte read) | 4x4, 1-byte read | 2.06x | 2.61x |
+| **16x** read width (1 → 16 bytes, 4x4) | 4x4, 1-byte read | **4.93x** | **1.01x** |
 
 The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **37%**, to 1.01x.
 
