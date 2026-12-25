@@ -1,20 +1,5 @@
 `timescale 1ns/1ps
 
-// bank_buffer : NBANK개의 독립 bank로 이루어진 칩 안 입력 버퍼
-//
-// 필요한 이유: 외부 메모리는 W B/cycle을 주소 순서대로 주지만, 배열(4x4 기준 A쪽)은
-//   COMPUTE 동안 매 사이클 4 B를 행마다 다른 k로 동시에 받아야 한다.
-//   LOAD 동안 beat 단위로 쌓고(쓰기), COMPUTE 동안 bank마다 자기 주소로 동시에 꺼낸다(읽기).
-//
-// - bank 하나는 WB바이트 폭 word DEPTH/WB개로 이루어지고, 쓰기 포트 1개와 읽기 포트 1개를 가진다 (1R1W).
-//   칸 k는 word k/WB의 바이트 k%WB이다. WB는 2의 거듭제곱이고 DEPTH를 나눠야 한다.
-// - 쓰기 (LOAD): 한 사이클에 bank 하나의 word 하나. wr_mask가 1인 바이트만 쓴다 (마지막 beat는 앞쪽 일부만 1).
-//   메모리 beat 하나(W바이트)는 같은 행(열)의 연속된 k이고 k는 W의 배수에서 시작하므로 word 하나와 정확히 겹친다
-//   (B 전치 배치). 그래서 저장 바이트마다 쓰기 데이터가 오는 위치가 하나로 정해진다.
-// - 읽기 (COMPUTE): 모든 bank를 각자 다른 주소로 동시에 읽는다. skew 때문에 행마다 읽을 k가 다르다.
-//   word를 고른 뒤 그 안에서 1바이트를 고른다.
-// - 읽기는 동기식이다: 주소를 넣은 다음 사이클에 데이터가 나온다 (SRAM과 같은 1사이클 지연).
-// - 어느 칸에 쓰고 읽을지는 정하지 않는다. 쓰기 위치는 load_seq, 읽기 위치는 edge_feeder가 정한다.
 module bank_buffer #(
     parameter NBANK = 4,                // bank 수 (A쪽 ROWS, B쪽 COLS)
     parameter DEPTH = 64,               // bank 하나의 칸(바이트) 수 = K_MAX
