@@ -13,11 +13,11 @@
 
 The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **37%**, to 1.01x.
 
-![GEMM core FSM and architecture](images/architecture.png)
-
 *Synthetic prefill-shaped workload (M, N, K) = (32, 64, 64), RTL simulation with ideal memory. Area after placement, Sky130.*
 
 ## 2. Architecture
+
+![GEMM core FSM and architecture](images/architecture.png)
 
 The core splits the output C into tiles of the array size. For each tile it runs LOAD → COMPUTE → STORE in order.
 
