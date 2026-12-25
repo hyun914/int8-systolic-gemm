@@ -5,12 +5,14 @@
 // 입력 파일 (scripts/run_core_tests.py가 만든다)
 //   build/mem_init.hex   : 시작 메모리. 모든 명령의 A, B가 들어 있다.
 //   build/mem_expect.hex : 모든 명령이 끝난 뒤 기대하는 메모리. C 영역이 정답으로 채워져 있다.
-//   build/cmds.hex       : 첫 줄은 명령 수, 이후 명령마다 M, N, K, base_a, base_b, base_c
+//   build/cmds.hex       : 첫 줄은 명령 수, 이후 명령마다 M, N, K, base_a, base_b, base_c, int8_en, mult, shift
+//   build/acc_expect.hex : INT8 명령이 있을 때만 읽는다. requant 전 INT32 정답 (칸 번호 = C 원소의 메모리 주소)
 //
 // 확인하는 것
 //   - 명령을 연속으로 실행한 뒤 메모리 전체가 기대값과 같다 (C 밖에는 쓰지 않았다)
 //   - C의 모든 바이트가 정확히 한 번씩 쓰였다
 //   - STORE 동안 유효한 PE의 acc는 이미 최종 정답이다 (COMPUTE가 끝난 뒤에 STORE를 시작했다)
+//   - start 다음 사이클에 mult, shift, int8_en을 바꿔도 결과가 같다 (코어가 복사본을 쓴다)
 //   - STORE 동안 유효 범위 밖 PE의 acc는 0이다 (padding을 배열에 넣지 않았다)
 //   - valid/ready 규칙: ready = 0이라 전송이 성립하지 않은 다음 사이클에도 valid와 주소(쓰기는 데이터까지)가 그대로다
 //
@@ -31,6 +33,7 @@ module tb_gemm_core;
     localparam    AW        = 16;
     localparam    MEM_BYTES = 1 << AW;
     localparam    MAX_CMDS  = 8;
+    localparam    CW        = 9;            // 명령 하나의 값 개수
 
     reg           clk;
     reg           rst_n;
@@ -38,6 +41,9 @@ module tb_gemm_core;
     reg           start;
     reg  [15:0]   cmd_m, cmd_n, cmd_k;
     reg  [AW-1:0] cmd_base_a, cmd_base_b, cmd_base_c;
+    reg           cmd_int8;
+    reg signed [15:0] cmd_mult;
+    reg  [4:0]    cmd_shift;
     wire          busy;
     wire          done;
 
@@ -48,14 +54,17 @@ module tb_gemm_core;
 
     wire          wr_valid;
     wire [AW-1:0] wr_addr;
+    wire [3:0]    wr_strb;
     wire [31:0]   wr_data;
 
     reg [7:0]  mem        [0:MEM_BYTES-1];
     reg [7:0]  mem_expect [0:MEM_BYTES-1];
     reg        written    [0:MEM_BYTES-1];   // C 바이트가 이미 쓰였는지
-    reg [15:0] cmds       [0:6*MAX_CMDS];
+    reg [31:0] acc_expect [0:MEM_BYTES-1];   // INT8 명령의 requant 전 정답
+    reg [15:0] cmds       [0:CW*MAX_CMDS];
 
     integer num_cmds;
+    reg     any_int8 = 1'b0;
     integer ci, i;          // 메인 시나리오용
     integer wi;             // 쓰기 모델용
     integer pr, pc;         // STORE 중 PE 확인용
@@ -77,10 +86,12 @@ module tb_gemm_core;
         .start(start),
         .m_len(cmd_m), .n_len(cmd_n), .k_len(cmd_k),
         .base_a(cmd_base_a), .base_b(cmd_base_b), .base_c(cmd_base_c),
+        .int8_en(cmd_int8), .mult(cmd_mult), .shift(cmd_shift),
         .busy(busy), .done(done),
         .rd_req_valid(rd_req_valid), .rd_req_ready(rd_req_ready), .rd_req_addr(rd_req_addr),
         .rd_rsp_valid(rd_rsp_valid), .rd_rsp_data(rd_rsp_data),
-        .wr_valid(wr_valid), .wr_ready(wr_ready), .wr_addr(wr_addr), .wr_data(wr_data)
+        .wr_valid(wr_valid), .wr_ready(wr_ready), .wr_addr(wr_addr),
+        .wr_strb(wr_strb), .wr_data(wr_data)
     );
 
     // 100MHz 클럭
@@ -107,6 +118,7 @@ module tb_gemm_core;
     reg           rd_hold, wr_hold;
     reg [AW-1:0]  rd_addr_q, wr_addr_q;
     reg [31:0]    wr_data_q;
+    reg [3:0]     wr_strb_q;
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -118,7 +130,7 @@ module tb_gemm_core;
             if (rd_hold && (!rd_req_valid || rd_req_addr !== rd_addr_q))
                 $fatal(1, "FAIL protocol: read request changed while stalled (valid=%b addr=%0d, was %0d)",
                        rd_req_valid, rd_req_addr, rd_addr_q);
-            if (wr_hold && (!wr_valid || wr_addr !== wr_addr_q || wr_data !== wr_data_q))
+            if (wr_hold && (!wr_valid || wr_addr !== wr_addr_q || wr_data !== wr_data_q || wr_strb !== wr_strb_q))
                 $fatal(1, "FAIL protocol: write changed while stalled (valid=%b addr=%0d, was %0d)",
                        wr_valid, wr_addr, wr_addr_q);
             rd_hold   <= rd_req_valid && !rd_req_ready;
@@ -126,6 +138,7 @@ module tb_gemm_core;
             rd_addr_q <= rd_req_addr;
             wr_addr_q <= wr_addr;
             wr_data_q <= wr_data;
+            wr_strb_q <= wr_strb;
             if (rd_req_valid && !rd_req_ready) rd_stall_total <= rd_stall_total + 1;
             if (wr_valid && !wr_ready)         wr_stall_total <= wr_stall_total + 1;
         end
@@ -156,12 +169,15 @@ module tb_gemm_core;
     assign rd_rsp_valid = rsp_v_pipe[RD_LAT-1];         // 마지막 칸이 코어로 나간다
     assign rd_rsp_data  = rsp_d_pipe[RD_LAT-1];
 
-    // 메모리 쓰기: valid && ready인 사이클에 C 원소 하나(4바이트)를 little-endian으로 저장한다.
+    // 메모리 쓰기: valid && ready인 사이클에 C 원소 하나를 little-endian으로 저장한다.
+    //   wr_strb[i] = 1인 바이트만 wr_addr + i에 쓴다. INT32는 4바이트, INT8은 1바이트다.
     always @(posedge clk) begin
         if (rst_n && wr_valid && wr_ready) begin
-            if (wr_addr[1:0] != 2'b00)
+            if (wr_strb !== (dut.int8_en_r ? 4'b0001 : 4'b1111))
+                $fatal(1, "FAIL write: strobe %b in int8_en=%b", wr_strb, dut.int8_en_r);
+            if (!dut.int8_en_r && wr_addr[1:0] != 2'b00)
                 $fatal(1, "FAIL write: unaligned address %0d", wr_addr);
-            for (wi = 0; wi < 4; wi = wi + 1) begin
+            for (wi = 0; wi < 4; wi = wi + 1) if (wr_strb[wi]) begin
                 if (written[wr_addr + wi])
                     $fatal(1, "FAIL write: address %0d written twice", wr_addr + wi);
                 mem[wr_addr + wi]     <= wr_data[wi*8 +: 8];
@@ -178,9 +194,12 @@ module tb_gemm_core;
             for (pr = 0; pr < ROWS; pr = pr + 1) begin
                 for (pc = 0; pc < COLS; pc = pc + 1) begin
                     if (pr < dut.rows_valid && pc < dut.cols_valid) begin
-                        exp_addr = dut.base_c_r + ((dut.i0 + pr) * dut.n_r + dut.j0 + pc) * 4;
-                        exp_word = {mem_expect[exp_addr + 3], mem_expect[exp_addr + 2],
-                                    mem_expect[exp_addr + 1], mem_expect[exp_addr]};
+                        exp_addr = dut.base_c_r + ((dut.i0 + pr) * dut.n_r + dut.j0 + pc) * (dut.int8_en_r ? 1 : 4);
+                        if (dut.int8_en_r)
+                            exp_word = acc_expect[exp_addr];
+                        else
+                            exp_word = {mem_expect[exp_addr + 3], mem_expect[exp_addr + 2],
+                                        mem_expect[exp_addr + 1], mem_expect[exp_addr]};
                         if (dut.acc_out[(pr*COLS + pc)*32 +: 32] !== exp_word)
                             $fatal(1, "FAIL store before compute finished: PE(%0d,%0d) acc=%0d expected=%0d in tile i0=%0d j0=%0d",
                                    pr, pc, $signed(dut.acc_out[(pr*COLS + pc)*32 +: 32]),
@@ -210,21 +229,33 @@ module tb_gemm_core;
         cmd_base_a = 0;
         cmd_base_b = 0;
         cmd_base_c = 0;
+        cmd_int8   = 0;
+        cmd_mult   = 0;
+        cmd_shift  = 0;
 
         @(negedge clk);
         @(negedge clk);
         rst_n = 1'b1;
 
         num_cmds = cmds[0];
+        for (ci = 0; ci < num_cmds; ci = ci + 1)
+            if (cmds[7 + CW*ci] != 0)
+                any_int8 = 1'b1;
+        if (any_int8)
+            $readmemh("build/acc_expect.hex", acc_expect);
+
         for (ci = 0; ci < num_cmds; ci = ci + 1) begin
             // IDLE에서 명령을 넣고 start를 1사이클 올린다
             @(negedge clk);
-            cmd_m      = cmds[1 + 6*ci];
-            cmd_n      = cmds[2 + 6*ci];
-            cmd_k      = cmds[3 + 6*ci];
-            cmd_base_a = cmds[4 + 6*ci];
-            cmd_base_b = cmds[5 + 6*ci];
-            cmd_base_c = cmds[6 + 6*ci];
+            cmd_m      = cmds[1 + CW*ci];
+            cmd_n      = cmds[2 + CW*ci];
+            cmd_k      = cmds[3 + CW*ci];
+            cmd_base_a = cmds[4 + CW*ci];
+            cmd_base_b = cmds[5 + CW*ci];
+            cmd_base_c = cmds[6 + CW*ci];
+            cmd_int8   = cmds[7 + CW*ci];
+            cmd_mult   = cmds[8 + CW*ci];
+            cmd_shift  = cmds[9 + CW*ci];
             if (cmd_k < 1 || cmd_k > K_MAX)
                 $fatal(1, "FAIL cmd %0d: K=%0d is outside 1..%0d", ci, cmd_k, K_MAX);
             rd_stall0 = rd_stall_total;
@@ -232,6 +263,10 @@ module tb_gemm_core;
             start = 1'b1;
             @(negedge clk);
             start = 1'b0;
+            // 실행 중에 바깥 값이 바뀌는 상황을 만든다
+            cmd_int8  = ~cmd_int8;
+            cmd_mult  = ~cmd_mult;
+            cmd_shift = ~cmd_shift;
 
             // busy인 사이클 수 = SETUP부터 DONE까지
             cycles = 0;
@@ -245,10 +280,10 @@ module tb_gemm_core;
 
         // 모든 C 바이트가 쓰였는지
         for (ci = 0; ci < num_cmds; ci = ci + 1)
-            for (i = 0; i < cmds[1 + 6*ci] * cmds[2 + 6*ci] * 4; i = i + 1)
-                if (!written[cmds[6 + 6*ci] + i])
+            for (i = 0; i < cmds[1 + CW*ci] * cmds[2 + CW*ci] * (cmds[7 + CW*ci] ? 1 : 4); i = i + 1)
+                if (!written[cmds[6 + CW*ci] + i])
                     $fatal(1, "FAIL cmd %0d: C byte at address %0d was not written",
-                           ci, cmds[6 + 6*ci] + i);
+                           ci, cmds[6 + CW*ci] + i);
 
         // 메모리 전체 비교
         for (i = 0; i < MEM_BYTES; i = i + 1)

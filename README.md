@@ -12,8 +12,9 @@ INT8 Output-Stationary systolic array 기반 GEMM 코어를 RTL로 설계하고 
 |---|---|---|
 | PE: INT8 곱셈, INT32 누산, 1사이클 전달 | `RTL/PE.v` | `tb/tb_PE.v`: 14개 케이스 |
 | ROWS×COLS 배열 (파라미터) | `RTL/systolic_array.v` | `tb/tb_array_2x2.v`: 매 사이클 13 step, `tb/tb_array.v`: 60개 구성 |
-| GEMM 코어: bank 입력 버퍼, skew 공급, 타일 제어, 결과 저장 | `RTL/gemm_core.v`, `bank_buffer.v`, `edge_feeder.v`, `load_seq.v` | `tb/tb_gemm_core.v`: 4×4, 2×3, 8×8에서 명령 3개 연속 실행 |
-| 기능 정답 모델, 테스트 벡터 생성 | `model/gemm_reference.py`, `model/gen_vectors.py` | |
+| GEMM 코어: bank 입력 버퍼, skew 공급, 타일 제어, 결과 저장 (INT32 또는 INT8) | `RTL/gemm_core.v`, `bank_buffer.v`, `edge_feeder.v`, `load_seq.v` | `tb/tb_gemm_core.v`: 4×4, 2×3, 8×8에서 명령 3개 연속 실행 |
+| requantization: INT32 결과를 INT8로 변환 (곱셈, 반올림, shift, clamp) | `RTL/requant.v` | `tb/tb_requant.v`: 20,017개, 코어 검증의 INT8 저장 (5.4절) |
+| 기능 정답 모델, 테스트 벡터 생성 | `model/gemm_reference.py`, `model/requant_reference.py`, `model/gen_vectors.py` | |
 | 사이클 모델 (3.2절 식) | `model/perf_model.py` | 코어 검증에서 명령마다 측정값과 자동 비교 |
 | Sky130 합성과 배치 (OpenROAD-flow-scripts) | `scripts/run_synth.py`, `syn/` | 면적, 배치 후 타이밍 (8절) |
 
@@ -30,7 +31,7 @@ INT8 Output-Stationary systolic array 기반 GEMM 코어를 RTL로 설계하고 
 │   ├── bank_buffer.v        # 입력 버퍼 (bank마다 독립 읽기 주소, W바이트 word)
 │   ├── edge_feeder.v        # skew 읽기 주소와 경계 valid 생성
 │   ├── load_seq.v           # 타일 로드 순서 생성
-│   ├── requant.v            # INT32 결과를 INT8로 변환 (코어 연결 전)
+│   ├── requant.v            # INT32 결과를 INT8로 변환 (STORE 경로)
 │   └── gemm_core.v          # GEMM 코어 (FSM, 타일 제어, 결과 저장)
 ├── tb/                      # 검증
 │   ├── tb_PE.v              # PE self-checking TB
@@ -87,6 +88,12 @@ python scripts/run_core_tests.py
 # 메모리 조건을 바꿔 코어 검증: 읽기 지연 L, 읽기 beat 폭 W(바이트), ready = 0 확률(%)
 python scripts/run_core_tests.py --lat 3 --width 8 --stall 25
 
+# requantization 단독 검증 (Python 함수, RTL)
+python scripts/run_requant_tests.py
+
+# 결과를 INT8로 저장하는 코어 검증 (1, 3번째 명령은 INT8, 2번째 명령은 INT32)
+python scripts/run_core_tests.py --int8
+
 # 사이클 모델 예측값 출력
 python model/perf_model.py
 
@@ -105,7 +112,7 @@ python scripts/run_synth.py --config 4 4 16    # ROWS COLS RD_BYTES 하나만
 
 ### 고정 사항
 
-- **데이터 형식**: 입력 A/B는 signed INT8, 누산과 출력은 signed INT32
+- **데이터 형식**: 입력 A/B는 signed INT8, 누산은 signed INT32이다. 출력 C는 명령마다 INT32 그대로 또는 requantization한 INT8로 저장한다 (2.5절).
 - **Dataflow**: Output Stationary 하나. A는 가로(왼쪽→오른쪽), B는 세로(위→아래)로 이동하고 각 PE가 C[i,j]를 누산기에 유지한다.
 - **K 처리**: K 전체를 버퍼에 담는다 (K ≤ `K_MAX`). K 방향 분할은 하지 않는다.
 - **실행 순서**: 타일마다 SETUP(누산기 clear) → LOAD → COMPUTE → STORE를 순차 실행한다. 단계 간 중첩(double buffering)은 없다.
@@ -241,7 +248,7 @@ t의 posedge 직후 acc
 ### 2.5 GEMM 코어 (`RTL/gemm_core.v`)
 
 ```
-명령 (M, N, K, base_a, base_b, base_c)
+명령 (M, N, K, base_a, base_b, base_c, int8_en, mult, shift)
 FSM: IDLE -> SETUP -> LOAD -> COMPUTE -> STORE -> 다음 타일이면 SETUP, 마지막이면 DONE
 
 SETUP    배열 clear, load_seq 두 개를 타일 첫 원소로 초기화
@@ -249,18 +256,18 @@ LOAD     load_seq(요청) --> 메모리 읽기 요청
          메모리 읽기 응답 --> load_seq(응답)이 정한 bank, 칸에 저장
                               A bank × ROWS, B bank × COLS (bank_buffer)
 COMPUTE  edge_feeder × 2 --> bank마다 주소 k = t - i로 동시에 읽기 --> systolic_array
-STORE    acc_out에서 유효 원소만 골라 --> 메모리 쓰기 (C)
+STORE    acc_out에서 유효 원소만 하나씩 골라 --> requant (INT8로 저장할 때) --> 메모리 쓰기 (C)
 ```
 
 **메모리 배치** (바이트 주소, 빈칸 없음)
 
 - A[i][k] = base_a + i×K + k (INT8, row-major M×K)
 - B[k][j] = base_b + j×K + k (INT8, 전치 배치 N×K: 열마다 K개가 이어진다)
-- C[i][j] = base_c + (i×N + j)×4 (INT32, little-endian)
+- C[i][j] = base_c + (i×N + j)×4 (INT32, little-endian), INT8로 저장하면 base_c + i×N + j
 
 A와 B 모두 K 방향으로 이어지게 저장한다. 그래서 타일의 A 행들과 B 열들은 각각 메모리의 연속 구간이고, 한 번에 여러 바이트를 읽을 때도 그 바이트들이 bank 하나의 연속 칸으로 들어간다 (7.5절).
 
-**메모리 인터페이스**: 읽기 요청(`rd_req_valid/ready/addr`), 읽기 응답(`rd_rsp_valid/data`), 쓰기(`wr_valid/ready/addr/data`). 응답은 요청 순서대로 돌아온다고 가정하고, 코어는 응답을 항상 받는다. 읽기는 W바이트/beat (코어 파라미터 `RD_BYTES`, 기본 1)로 요청 주소부터 연속 W바이트를 받고, 쓰기는 INT32 1개/beat이다.
+**메모리 인터페이스**: 읽기 요청(`rd_req_valid/ready/addr`), 읽기 응답(`rd_rsp_valid/data`), 쓰기(`wr_valid/ready/addr/data/strb`). 응답은 요청 순서대로 돌아온다고 가정하고, 코어는 응답을 항상 받는다. 읽기는 W바이트/beat (코어 파라미터 `RD_BYTES`, 기본 1)로 요청 주소부터 연속 W바이트를 받고, 쓰기는 결과 1개/beat이다. 쓰기 데이터는 32비트이고, `wr_strb[i] = 1`인 바이트만 주소 `wr_addr + i`에 쓴다 (INT32는 `1111`, INT8은 `0001`).
 
 **설계 선택**
 
@@ -269,6 +276,7 @@ A와 B 모두 K 방향으로 이어지게 저장한다. 그래서 타일의 A �
 - **padding**: 레인 i ≥ 유효 행(열) 수이면 valid=0으로 둬서 배열에 넣지 않는다. 메모리에서도 유효 원소만 읽는다.
 - **로드 순서 두 개**: 요청 쪽과 응답 쪽에 같은 순서 생성기(`load_seq`)를 하나씩 둔다. 응답이 요청 순서대로 오면 응답 쪽 생성기가 돌아온 바이트의 bank와 칸을 알려 주므로, 메모리 지연이 몇 사이클이든 그대로 동작한다.
 - **타일 순서**: i(행 타일) 바깥, j(열 타일) 안쪽이다. 타일마다 A와 B를 새로 읽는다 (재사용 정책 P0).
+- **결과 저장 형식**: `int8_en = 1`이면 STORE가 고른 INT32 결과를 `requant`가 INT8로 바꿔 1바이트로 쓰고, 0이면 INT32를 그대로 쓴다. scale은 `mult` / 2^`shift`이고 명령을 주는 쪽이 정한다. 코어는 `start` 때 `int8_en`, `mult`, `shift`를 레지스터에 복사해 쓴다. `requant`는 조합 회로라 STORE 사이클이 늘지 않는다. 위치와 비트 폭을 정한 이유는 7.8절과 7.9절에 있다.
 - **TB 메모리 모델**: 항상 ready이고 읽기 응답은 요청이 성립하고 L사이클 뒤에 온다. L은 TB 파라미터 `RD_LAT`, beat 폭 W는 `RD_BYTES`이고 기본값은 둘 다 1이다. 주소 정렬 제약은 두지 않는다.
 
 ---
@@ -332,7 +340,7 @@ DONE    = 1                          (타일마다가 아니라 명령마다 한
 - 마지막 MAC의 t = (R-1) + (K-1) + 1 + (C-1) = K + R + C - 2이고, t는 0부터 세므로 COMPUTE 길이는 K + R + C - 1이다. B 쪽(열 C-1의 skew, 아래로 R-1칸)도 같은 사이클에 도착한다.
 - 경계 타일도 rv, cv가 아니라 배열 전체 크기 R, C로 기다린다 (3.1절).
 
-**STORE = rv×cv**: 유효 PE rv×cv개의 INT32 결과를 사이클마다 하나씩 쓴다.
+**STORE = rv×cv**: 유효 PE rv×cv개의 결과를 사이클마다 하나씩 쓴다. INT32와 INT8 저장이 같다 (2.5절).
 
 **손 계산 순서**
 
@@ -400,7 +408,7 @@ T_total = 타일 수 × (K + R + C + L + 1) + ceil(K/W) × (M × ceil(N/C) + N �
 | P0: 타일마다 A, B를 새로 로드 (현재 구현) | M×K×Tn | K×N×Tm |
 | P1: 같은 타일 행 동안 A 유지 (i 바깥, j 안쪽 루프) | M×K | K×N×Tm |
 
-출력은 두 정책 모두 4×M×N 바이트이다 (K 분할이 없으므로 한 번만 저장). P0에서는 외부 입력 전송 총량이 배열 경계 공급 총량과 같고, 두 값은 버퍼 재사용(P1)부터 갈라진다.
+출력은 두 정책 모두 INT32로 저장하면 4×M×N 바이트, INT8로 저장하면 M×N 바이트이다 (K 분할이 없으므로 한 번만 저장). P0에서는 외부 입력 전송 총량이 배열 경계 공급 총량과 같고, 두 값은 버퍼 재사용(P1)부터 갈라진다.
 
 입력 전송량 (P0 / P1, **공식 계산값, RTL 미검증**):
 
@@ -467,10 +475,10 @@ T_total = 타일 수 × (K + R + C + L + 1) + ceil(K/W) × (M × ceil(N/C) + N �
 - (7,13,29), (1,64,64) 경계 타일에서 padding 위치 PE의 acc = 0
 - STORE 동안 유효한 PE의 acc가 이미 최종값 (COMPUTE가 끝난 뒤 STORE 시작)
 - C의 모든 바이트가 정확히 한 번 쓰이고, C 밖의 메모리는 바뀌지 않음
-- valid/ready 규칙: ready = 0이라 전송이 성립하지 않은 다음 사이클에도 읽기 요청은 valid와 주소, 쓰기는 valid와 주소와 데이터가 그대로 (7.6절)
+- valid/ready 규칙: ready = 0이라 전송이 성립하지 않은 다음 사이클에도 읽기 요청은 valid와 주소, 쓰기는 valid, 주소, 데이터, `wr_strb`가 그대로 (7.6절)
 - 명령마다 측정 사이클 = 사이클 모델(`model/perf_model.py`) 예측 + ready = 0 때문에 미뤄진 사이클. 스크립트가 확인하고, 다르면 FAIL로 판정한다
 
-**RTL 측정 사이클** (이상적 메모리: 읽기 1바이트/사이클, 응답 지연 1, 쓰기 INT32 1개/사이클)
+**RTL 측정 사이클** (이상적 메모리: 읽기 1바이트/사이클, 응답 지연 1, 쓰기 결과 1개/사이클)
 
 | (M,N,K) | 4×4 | 2×3 | 8×8 |
 |---|---|---|---|
@@ -482,6 +490,14 @@ T_total = 타일 수 × (K + R + C + L + 1) + ceil(K/W) × (M × ceil(N/C) + N �
 
 **INT8 끝값 검증** (4×4, K = 64, `scripts/run_int8_edge.py`): A와 B를 각각 한 값으로 채워 실행했다. (-128, -128), (-128, 127), (127, 127) 모두 PASS이고, 원소 값은 1,048,576, -1,040,384, 1,032,256이다. -128 × -128은 부호 없이 곱해도 같은 값이 나오므로, 부호 처리는 (-128, 127)로 확인한다. K ≤ 64에서 누산값의 최대 크기는 2^20이므로 INT32 누산기는 overflow가 나지 않는다.
 
+**INT8 저장 검증** (`python scripts/run_core_tests.py --int8`): 시뮬레이션마다 1, 3번째 명령은 INT8로, 2번째 명령은 INT32로 저장한다. 6/6 통과했고, L = 3, W = 8, ready = 0 확률 25%에서도 6/6 통과했다.
+
+- INT8 결과가 Python 정답 함수(`model/requant_reference.py`)와 일치하고, C 밖의 메모리는 바뀌지 않음
+- STORE 동안 requant에 들어가기 전의 acc도 INT32 정답과 일치
+- `start` 다음 사이클에 `int8_en`, `mult`, `shift` 입력을 반전해도 결과가 같음 (코어가 복사한 값을 사용)
+- scale은 C의 최대 절댓값의 절반이 127이 되게 골라, 127과 -128로 잘리는 값도 함께 확인
+- 명령마다 사이클이 INT32 저장과 같은 모델 값과 일치
+
 **검증 환경 확인 (버그 주입)**: 4×4와 2×3에서 seed 1로 실행했다.
 
 | 주입한 버그 | 잡힌 검사 | 비고 |
@@ -490,6 +506,17 @@ T_total = 타일 수 × (K + R + C + L + 1) + ceil(K/W) × (M × ceil(N/C) + N �
 | COMPUTE를 한 사이클 일찍 끝냄 | STORE 중 최종값 검사 | 저장 순서상 마지막 PE를 가장 늦게 써서 최종 메모리는 정답과 같았다. 이 검사를 추가하기 전에는 통과했다 |
 | C의 행 간격을 N이 아니라 COLS로 계산 | 중복 쓰기 검사 | 같은 주소를 두 번 씀 |
 | B의 행 간격을 N이 아니라 K로 계산 | 메모리 비교 | 잘못된 B를 읽어 결과가 틀림 |
+
+INT8 저장 경로의 버그는 같은 구성에서 `--int8`로 실행했고, 두 배열 모두에서 잡혔다.
+
+| 주입한 버그 | 잡힌 검사 | 비고 |
+|---|---|---|
+| `requant`에 복사한 값 대신 `mult` (또는 `shift`) 입력을 바로 연결 | 메모리 비교 | `start` 뒤에 입력이 바뀌면 결과가 틀림 |
+| INT8인데 원소 주소를 4씩 늘림 | 중복 쓰기 검사 | 뒤 타일이 이미 쓴 주소에 다시 씀 |
+| INT8인데 C의 행 간격을 N×4로 계산 | 중복 쓰기 검사 | 뒤 타일이 이미 쓴 주소에 다시 씀 |
+| INT8인데 `wr_strb`를 1111로 둠 | strobe 검사 | 옆 3바이트까지 씀 |
+| clamp를 뺌 | 메모리 비교 | 범위를 넘은 값의 하위 8비트가 저장됨 |
+| 반올림을 뺌 | 메모리 비교 | 1만큼 작은 값이 저장됨 |
 
 ---
 
@@ -635,7 +662,7 @@ skew(행 r을 r사이클 늦게 배열에 넣는 것)를 만드는 방법은 두
 - A를 전치하는 방법도 있지만, M = 1처럼 행이 적은 워크로드에서 beat 하나에 쓸모 있는 바이트가 rv개뿐이라 W의 효과가 사라진다.
 - 진행: 전치 배치를 W = 1에서 먼저 적용해 사이클 9개가 이전과 같고 회귀가 모두 PASS인 것을 확인한 뒤 (요청 수가 같으므로), W바이트 beat를 넣었다.
 
-**구현**: 코어 파라미터 `RD_BYTES`(W). `load_seq`가 k를 W씩 진행하고 행(열)의 마지막 beat에서 쓸모 있는 바이트 수 `cnt = min(W, K - k)`를 내보낸다. `bank_buffer`는 한 사이클에 bank 하나의 word 하나(연속 칸 W개)를 쓰고, 코어가 `cnt`로 만든 `wr_mask`가 실제로 쓸 바이트를 고른다 (word 구성은 7.7절). 쓰기(STORE)는 그대로 INT32 1개/cycle이다.
+**구현**: 코어 파라미터 `RD_BYTES`(W). `load_seq`가 k를 W씩 진행하고 행(열)의 마지막 beat에서 쓸모 있는 바이트 수 `cnt = min(W, K - k)`를 내보낸다. `bank_buffer`는 한 사이클에 bank 하나의 word 하나(연속 칸 W개)를 쓰고, 코어가 `cnt`로 만든 `wr_mask`가 실제로 쓸 바이트를 고른다 (word 구성은 7.7절). 쓰기(STORE)는 그대로 결과 1개/cycle이다.
 
 **측정** (L = 1, `python scripts/run_core_tests.py --width W`). W = 1, 2, 4, 8, 16과 L = 3에서 W = 4, 16, 모두 PASS이고, 측정값 63개(메모리 조건 7가지 × 배열 3가지 × 워크로드 3가지)가 3.2절 식과 모두 일치한다.
 
@@ -660,7 +687,7 @@ skew(행 r을 r사이클 늦게 배열에 넣는 것)를 만드는 방법은 두
 **정리**
 
 - W를 늘리면 LOAD가 줄어서 PE 증가 효과가 커진다 ((32,64,64)에서 2.06배에서 2.32배). 하지만 4배에는 한참 못 미친다.
-- STORE는 쓰기 폭이 INT32 1개/cycle로 고정이라 M×N사이클이 배열 크기와 상관없이 든다. W = 16의 8×8에서는 STORE가 전체의 30%로, 다음 병목이 된다.
+- STORE는 결과를 1개/cycle로만 쓰므로 M×N사이클이 배열 크기와 상관없이 든다. W = 16의 8×8에서는 STORE가 전체의 30%로, 다음 병목이 된다.
 - LOAD는 배열을 키워도 약 2배만 준다. P0에서 A는 열 방향 타일 수만큼, B는 행 방향 타일 수만큼 다시 읽는데, 8×8에서는 각각 절반이 되기 때문이다.
 - COMPUTE도 4배가 아니라 3.59배만 준다. 타일마다 skew를 채우고 비우는 R + C - 1사이클이 배열과 함께 커진다 (4×4는 7, 8×8은 15).
 - (1,64,64)는 M = 1이라 배열의 한 행만 일한다. 8×8로 키우면 타일 수만 절반이 되어 W = 16에서도 1.56배에 그친다.
@@ -735,9 +762,9 @@ ready가 항상 1인 TB로는 두 버그 모두 드러나지 않는다. ready를
 
 ### 7.8 requantization 위치: PE 안과 STORE 경로
 
-**상태**: 변환 회로 `RTL/requant.v`를 단독으로 검증했고, 코어의 STORE에는 아직 연결하지 않았다. 아래 사이클은 3.2절 식으로 계산한 값이다.
+**상태**: 변환 회로 `RTL/requant.v`를 STORE 경로에 연결했고, INT8은 결과마다 1바이트씩 쓴다 (동작은 2.5절, 검증은 5.4절).
 
-**배경**: 출력 C는 INT32인데 다음 층의 입력은 INT8이다. 그래서 누산이 끝난 값에 scale을 곱해 INT8로 되돌리는 회로(requantization: 곱셈 → 반올림 → shift → clamp)가 필요하다. 이 회로를 PE마다 둘지, 결과를 메모리에 쓰는 STORE 경로에 둘지 비교했다.
+**배경**: 누산 결과 C는 INT32인데 다음 층의 입력은 INT8이다. 그래서 누산이 끝난 값에 scale을 곱해 INT8로 되돌리는 회로(requantization: 곱셈 → 반올림 → shift → clamp)가 필요하다. 이 회로를 PE마다 둘지, 결과를 메모리에 쓰는 STORE 경로에 둘지 비교했다.
 
 | | PE 안 | STORE 경로 (선택) |
 |---|---|---|
@@ -754,9 +781,11 @@ ready가 항상 1인 TB로는 두 버그 모두 드러나지 않는다. ready를
 - 모든 PE가 동시에 변환해도 STORE가 사이클마다 정해진 수의 원소만 쓰므로 전체 사이클이 줄지 않는다. 회로만 늘어난다.
 - PE는 INT8 곱셈과 INT32 누산만 맡으므로, 검증이 끝난 PE와 배열을 고치지 않는다.
 
-**대가**: STORE 경로가 길어진다. 레지스터를 넣으면 타일마다 STORE가 몇 사이클 늘고, `wr_ready = 0`일 때 레지스터 값을 유지해야 한다 (7.6절 규칙).
+**대가**: STORE 경로가 길어진다. 지금은 레지스터 없이 조합 회로로 연결했고, 이 상태의 합성 타이밍은 아직 측정하지 않았다 (8.2절은 연결 전 RTL). 레지스터를 넣으면 타일마다 STORE가 몇 사이클 늘고, `wr_ready = 0`일 때 레지스터 값을 유지해야 한다 (7.6절 규칙).
 
-**기대 효과**: 메모리에 쓰는 C의 바이트 수가 1/4이 된다. 단, 원소를 사이클마다 하나씩 쓰면 사이클은 그대로다. INT8 4개를 32비트 beat 하나에 묶으면 8×8, W = 16, (32,64,64)에서 6,721이 5,185사이클로 준다 (1.30배, 파이프라인 지연 제외).
+**효과** (8×8, W = 16, (32,64,64)): 메모리에 쓰는 C가 8,192바이트에서 2,048바이트로 1/4이 됐다. 전체 사이클은 6,721로 INT32 저장과 같다 (RTL 측정). 여전히 사이클마다 결과를 하나씩 쓰기 때문이다.
+
+**후보**: INT8 4개를 32비트 beat 하나에 묶어 쓰면 같은 조건에서 6,721이 5,185사이클로 준다 (1.30배). STORE를 rv×ceil(cv/4)로 바꿔 계산한 값이고, RTL로 구현하지 않았다. `requant`가 4개 필요하고, 파이프라인 지연은 뺀 값이다.
 
 ### 7.9 requantization 비트 폭
 
@@ -804,7 +833,9 @@ ready가 항상 1인 TB로는 두 버그 모두 드러나지 않는다. ready를
 | 묶음별 비율 (참고) | 계층을 유지한 Yosys `synth`, `dfflibmap`, `abc -liberty`, `stat -liberty`. PE 배열 = PE 면적 × R×C, bank = `bank_buffer` 인스턴스 합, 제어 = 나머지 |
 | 실행 | `python scripts/run_synth.py` (Windows 11, Docker Desktop 29.0.1, Docker VM CPU 8개, 메모리 약 3.7 GiB) |
 
-### 8.2 결과 (현재 RTL)
+### 8.2 결과
+
+7.7절 수정까지 반영한 RTL의 결과이다. STORE 경로에 `requant`를 연결하기 전이고, 연결한 RTL은 아직 합성하지 않았다 (7.8절).
 
 | 구성 | ORFS 합성 면적 (um²) | FF | 조합 | 배치 면적 (um², 이용률) | worst slack (ns) | 최악 경로 |
 |---|---|---|---|---|---|---|

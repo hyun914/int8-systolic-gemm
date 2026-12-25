@@ -7,6 +7,7 @@ module gemm_core #(
     parameter COLS     = 4,            // PE array COL: bank B 갯수
     parameter K_MAX    = 64,           // (M, K) x (K, N), 지원하는 K의 최댓값 (= bank 하나의 칸 수)
     parameter AW       = 16,           // Memory address bit. 2^16 = 64KB
+    parameter MULT_W   = 16,           // requant mult bit 수
     parameter RD_BYTES = 1             // MEM -> Bank 이동하는 데이터 단위 (byte)
 )
 
@@ -24,6 +25,10 @@ module gemm_core #(
     input  wire [AW-1:0] base_a,        // A Memory base address (100)
     input  wire [AW-1:0] base_b,        // B Memory base address (200)
     input  wire [AW-1:0] base_c,        // C를 저장할 Memory base address (1000)
+
+    input  wire          int8_en,       // 1: INT8, 0: IN32
+    input  wire signed [MULT_W-1:0] mult, 
+    input  wire [4:0]    shift,
     output wire          busy,          // Core -> TB (IDLE일 때 0, 아니면 1)
     output wire          done,          // C의 결과를 메모리에 쓴 뒤, 1로 변하고 다음 사이클에서 끝
 
@@ -44,7 +49,8 @@ module gemm_core #(
 
     output wire          wr_valid,              // 쓰기 요청
     output wire [AW-1:0] wr_addr,               // 쓸 메모리 주소 위치
-    output wire [31:0]   wr_data                // 쓸 데이터
+    output wire [31:0]   wr_data,               // 쓸 데이터
+    output wire [3:0]    wr_strb                // 4byte 중 실제로 쓸 byte 표시
 );
 
 
@@ -63,7 +69,9 @@ module gemm_core #(
     reg [2:0]    state;                             // 위의 상태를 저장하는 reg
     reg [15:0]   m_r, n_r, k_r;                     // IDLE, start==1 일 때, m,n,k의 값을 임시 저장
     reg [AW-1:0] base_a_r, base_b_r, base_c_r;      //                      base_address 임시 저장
-
+    reg          int8_en_r;
+    reg signed [MULT_W-1:0] mult_r;
+    reg [4:0]               shift_r;
 
     // ---
     // Tile 위치, 크기, 메모리 시작 주소 결정
@@ -79,7 +87,8 @@ module gemm_core #(
 
     wire [AW-1:0] a_start = base_a_r + i0 * k_r;
     wire [AW-1:0] b_start = base_b_r + j0 * k_r;
-    wire [AW-1:0] c_start = base_c_r + (i0 * n_r + j0) * 4;
+    wire [1:0]    c_shift = int8_en_r ? 2'd0 : 2'd2; // 한 칸 크기 1byte
+    wire [AW-1:0] c_start = base_c_r + ((i0 * n_r + j0) << c_shift);
 
     wire seq_init = (state == ST_SETUP);
 
@@ -232,7 +241,20 @@ module gemm_core #(
 
     assign wr_valid = (state == ST_STORE);
     assign wr_addr  = st_addr;
-    assign wr_data  = acc_out[(st_r*COLS + st_c)*32 +: 32];
+    
+    wire signed [31:0] st_acc = acc_out[(st_r*COLS + st_c)*32 +: 32]; //기존 output-> st_acc
+    wire signed [7:0]  st_q;
+
+    requant #(.MULT_W(MULT_W))
+    u_requant (
+        .acc_in(st_acc), // 기존 막 연산 끝낸 systolic array 32b. 
+        .mult(mult_r),  
+        .shift(shift_r),
+        .q_out(st_q)
+    );
+    
+    assign wr_strb = int8_en_r ? 4'b0001 : 4'b1111;
+    assign wr_data = int8_en_r ? {24'd0, st_q} : st_acc;
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -243,6 +265,9 @@ module gemm_core #(
             base_a_r <= {AW{1'b0}};
             base_b_r <= {AW{1'b0}};
             base_c_r <= {AW{1'b0}};
+            int8_en_r<= 1'b0;
+            mult_r   <= {MULT_W{1'b0}};
+            shift_r  <= 5'd0;
             i0       <= 16'd0;
             j0       <= 16'd0;
             t        <= 16'd0;
@@ -260,6 +285,9 @@ module gemm_core #(
                         base_a_r <= base_a;
                         base_b_r <= base_b;
                         base_c_r <= base_c;
+                        int8_en_r<= int8_en;
+                        mult_r   <= mult;
+                        shift_r  <= shift;
                         i0       <= 16'd0;
                         j0       <= 16'd0;
                         state    <= ST_SETUP;
@@ -305,11 +333,11 @@ module gemm_core #(
                         end else if (st_c == cols_valid - 1) begin
                             st_c    <= 16'd0;
                             st_r    <= st_r + 1'b1;
-                            st_row  <= st_row + n_r * 4;
-                            st_addr <= st_row + n_r * 4;
+                            st_row  <= st_row + (n_r << c_shift);
+                            st_addr <= st_row + (n_r << c_shift);
                         end else begin
                             st_c    <= st_c + 1'b1;
-                            st_addr <= st_addr + 4;
+                            st_addr <= st_addr + (1 << c_shift);
                         end
                     end
                 end
