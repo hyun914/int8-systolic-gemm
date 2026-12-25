@@ -38,6 +38,7 @@ RTL = [
     "RTL/bank_buffer.v",
     "RTL/edge_feeder.v",
     "RTL/load_seq.v",
+    "RTL/requant.v",
     "RTL/gemm_core.v",
 ]
 
