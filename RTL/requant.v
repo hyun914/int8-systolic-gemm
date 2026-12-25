@@ -1,10 +1,5 @@
 `timescale 1ns/1ps
 
-// requant : INT32 누산값 하나를 INT8로 줄이는 조합 회로
-//
-// q_out = clamp((acc_in * mult + 2^(shift-1)) >>> shift, -128, 127)
-// scale = mult / 2^shift이고, 2^(shift-1)은 반올림용이다 (shift = 0이면 더하지 않는다).
-// MULT_W가 크면 scale 오차가 줄고 곱셈기가 커진다.
 module requant #(
     parameter MULT_W = 16
 )(
