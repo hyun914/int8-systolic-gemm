@@ -1,21 +1,5 @@
 `timescale 1ns/1ps
 
-// gemm_core : INT8 Output-Stationary GEMM 코어 (S2)
-//
-// C[M x N] = A[M x K] x B[K x N]을 ROWS x COLS 출력 타일 단위로 계산한다.
-// 타일마다 SETUP -> LOAD -> COMPUTE -> STORE를 순서대로 실행하고, 단계끼리 겹치지 않는다.
-// 타일 순서: i(행 타일) 바깥, j(열 타일) 안쪽. 타일마다 A와 B를 새로 읽는다 (재사용 정책 P0).
-//
-// 메모리 배치 (바이트 주소, 빈칸 없음)
-//   A[i][k] = base_a + i*K + k          INT8, row-major (M x K)
-//   B[k][j] = base_b + j*K + k          INT8, 전치 배치 (N x K): 열마다 k가 이어진다
-//   C[i][j] = base_c + (i*N + j)*4      INT32, little-endian
-//
-// 메모리 인터페이스 (읽기는 RD_BYTES바이트/beat, 쓰기는 INT32 1개/beat)
-//   읽기 요청 : rd_req_valid, rd_req_ready, rd_req_addr  (rd_req_addr부터 연속 RD_BYTES바이트)
-//   읽기 응답 : rd_rsp_valid, rd_rsp_data  (요청 순서대로 돌아오고, 코어는 항상 받는다.
-//               rd_rsp_data[j*8 +: 8] = 주소 rd_req_addr+j의 바이트. 행(열)의 마지막 beat는 앞쪽 일부만 쓴다)
-//   쓰기      : wr_valid, wr_ready, wr_addr, wr_data
 module gemm_core #(
     parameter ROWS  = 4,
     parameter COLS  = 4,
