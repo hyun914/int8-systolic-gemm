@@ -19,7 +19,7 @@ The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **
 
 ![GEMM core FSM and architecture](images/architecture.png)
 
-The diagram shows INT32 output. With INT8 output, each result passes through `requant` before it is written.
+Each result leaves the array as INT32. `int8_en` selects whether it is written as is or converted to INT8 by `requant` first.
 
 The core splits the output C into tiles of the array size. For each tile it runs LOAD → COMPUTE → STORE in order.
 
