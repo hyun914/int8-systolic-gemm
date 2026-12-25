@@ -3,19 +3,53 @@
 ## 1. Summary
 
 - **Target:** INT8 matrix multiplication in the linear layers (Q/K/V/O, FFN) of on-device LLM inference
-- **Question:** If we add more PEs, does the core get proportionally faster?
-- **Answer:** No. Loading and storing data do not scale with the PE count.
+- **Question:** If we add more PEs, does the core get proportionally faster, both when the LLM reads a prompt and when it writes an answer?
+- **Answer:** No. Loading and storing data do not scale with the PE count, and the gain is smallest when the LLM writes one token at a time.
 
-| Change | Baseline | Speedup | Area |
-|---|---|---|---|
-| **4x** PEs (4x4 → 8x8, 1-byte read) | 4x4, 1-byte read | 2.06x | 2.61x |
-| **16x** read width (1 → 16 bytes, 4x4) | 4x4, 1-byte read | **4.93x** | **1.01x** |
+| Change | Baseline | Speedup (prefill) | Speedup (decode) | Area |
+|---|---|---|---|---|
+| **4x** PEs (4x4 → 8x8, 1-byte read) | 4x4, 1-byte read | 2.06x | **1.20x** | 2.61x |
+| **16x** read width (1 → 16 bytes, 4x4) | 4x4, 1-byte read | **4.93x** | 4.06x | **1.01x** |
 
 The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **37%**, to 1.01x.
 
-*Synthetic prefill-shaped workload (M, N, K) = (32, 64, 64), RTL simulation with ideal memory. Area after placement, Sky130.*
+*Synthetic workloads shaped like LLM prefill and decode (see section 2), RTL simulation with ideal memory. Area after placement.*
 
-## 2. Architecture
+**Tools:** Icarus Verilog 12 (simulation), Yosys (synthesis), OpenROAD (placement), OpenSTA (timing), Sky130 HD library
+
+## 2. Motivation and Test Setup
+
+### Which operation this core targets
+
+After training, the weights of an LLM are fixed. Most of its computation is then the same operation: multiplying token data by a fixed weight matrix. This happens in two places in every layer.
+
+- **Attention block:** Q, K, V and O projections
+- **FFN block:** the layers that widen and narrow the data
+
+The core computes `C = A x B`, where A (M x K) is the token data and B (K x N) is the weight matrix. Because the weights are fixed, they can be converted to INT8 before inference.
+
+### Why two input shapes
+
+An LLM runs this operation in two phases, and the number of tokens processed at once (M) is different.
+
+| Phase | What the LLM does | M | Test input (M, N, K) |
+|---|---|---|---|
+| Prefill | Reads the whole prompt at once | many | (32, 64, 64) |
+| Decode | Writes the answer one token at a time | 1 | (1, 64, 64) |
+
+An on-device LLM usually serves one user, so M stays at 1 during decode. The weight size is the same in both tests, so any difference comes from the number of tokens.
+
+A third input, (7, 13, 29), is not an AI workload. It checks tiles that do not fill the array.
+
+### What each test asks
+
+| Variable | Values | Question |
+|---|---|---|
+| Array size | 4x4, 8x8 | Do more PEs help when there are many tokens, or only one? |
+| Read width | 1 to 16 bytes | Is the core waiting for data? |
+| Read latency | 1 to 16 cycles | Can the core keep sending reads while it waits? |
+
+## 3. Architecture
 
 ![GEMM core FSM and architecture](images/architecture.png)
 
@@ -36,16 +70,17 @@ The core splits the output C into tiles of the array size. For each tile it runs
 
 - Benefit: INT32 sums stay inside each PE. Only INT8 data moves between PEs, and no separate accumulator memory is needed.
 - Cost in this core: A and B are read again for every tile.
+- Alternative: a weight-stationary array keeps B in the PEs and reuses it for many tokens, which can suit prefill. It needs extra storage for partial sums, and in decode each loaded weight is used only once.
 
 **Accumulator width:** The worst-case sum is (-128) x (-128) x 64 = 2^20, which needs 22 bits. INT32 cannot overflow for K ≤ 64.
 
 **Output format:** Each command selects INT32 or INT8 output. INT8 output writes 4x less data. The cycle count is the same, because one result is still written per cycle.
 
-## 3. Analysis
+## 4. Analysis
 
 ### Why 4x PEs is not 4x faster
 
-Cycles at a 16-byte read width:
+Prefill-shaped input, 16-byte read width, in cycles:
 
 | Stage | 4x4 | 8x8 | Speedup |
 |---|---|---|---|
@@ -62,7 +97,14 @@ With a 1-byte read path, LOAD takes 85% of the cycles on the 4x4 array, so 4x PE
 
 ### Decode-shaped input
 
-For (1, 64, 64), only one row of the array works. 4x PEs gives 1.20x at a 1-byte read width and 1.56x at 16 bytes.
+4x PEs gives only 1.20x at a 1-byte read width and 1.56x at 16 bytes, for two reasons.
+
+- **Idle PEs:** With one token, only one row of the array works. Going from 4x4 to 8x8 raises the working PEs from 4 to 8, not from 16 to 64.
+- **Same weights to read:** All of B must be read even for one token. Total reads drop only from 5,120 to 4,608 bytes.
+
+### Read latency
+
+Raising the read latency from 1 to 16 cycles adds only 2.5% to the total (77,057 → 78,977 cycles, prefill, 4x4, 1-byte read). The core sends a new read every cycle without waiting for the previous one. Two `load_seq` counters track requests and responses separately.
 
 ### Reducing the area cost of a wide read path
 
@@ -71,23 +113,34 @@ For (1, 64, 64), only one row of the array works. 4x PEs gives 1.20x at a 1-byte
 - **Fix:** Buffers were reorganized into 16-byte words, so each byte has one fixed input position.
 - **Result:** Area dropped by 37%, to 1.01x of the 1-byte version. Cycle counts did not change.
 
-## 4. Verification
+## 5. Verification and Implementation
+
+### Verification
 
 - Results are compared with a Python reference model.
 - Every measured cycle count matches the cycle model exactly.
 - Tested on 2x3, 4x4 and 8x8 cores, with read latency 1 to 16, read width 1 to 16 bytes, and random memory stalls.
 - Bugs were injected on purpose to check that the testbenches catch them.
 
-## 5. Limitations
+### Timing
+
+All four configurations (4x4 and 8x8, 1-byte and 16-byte read) met a 10 ns clock (100 MHz) after placement. The worst slack was 1.34 ns, on the buffer read path of the 8x8, 16-byte version.
+
+## 6. Limitations and Next Steps
 
 - Workloads are small synthetic matrices, not a full LLM.
 - Speedups assume ideal memory. The cost of external memory is not included.
 - K is limited to 64. There is no K splitting, double buffering or AXI interface.
 - INT8 output uses one scale per command. Per-channel scales are not supported.
-- Area was measured before `requant` was added, so it does not include that block.
+- Area and timing were measured before `requant` was added, so they do not include that block.
 - Buffers are flip-flops, not SRAM. Results are before clock tree and routing, and power was not analyzed.
 
-## 6. How to Run
+**Next steps** (8x8, 16-byte read, prefill; estimated with the cycle model, not measured)
+
+- Write four INT8 results per cycle instead of one: about 1.3x faster.
+- Keep A in the buffer across tiles that use the same rows: about 1.15x faster.
+
+## 7. How to Run
 
 Requires Icarus Verilog 12 and Python 3.
 
