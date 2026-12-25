@@ -1,6 +1,0 @@
-tests/screenshots/
-tests/__pycache__/
-*.tar.gz
-*.zip
-node_modules/
-.sites-runtime/

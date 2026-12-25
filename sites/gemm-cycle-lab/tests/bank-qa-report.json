@@ -1,7 +1,0 @@
-{
-  "responsive_phase_cases": 120,
-  "semantic_checks": "bank contents, current outputs, write/read masks, 1-cycle feed timing, tail bytes, unused lanes, STORE retention",
-  "page_errors": [],
-  "problems": [],
-  "screenshots": "tests/screenshots"
-}
