@@ -1,5 +1,9 @@
 # INT8 Systolic GEMM Core
 
+A Verilog hardware block for the matrix multiplications that dominate LLM inference, taken from RTL design through verification, synthesis and placement.
+
+*Personal project, Oct 2026 to present*
+
 ## 1. Summary
 
 - **Target:** INT8 matrix multiplication in the linear layers (Q/K/V/O, FFN) of on-device LLM inference
