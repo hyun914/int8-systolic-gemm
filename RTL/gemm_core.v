@@ -230,26 +230,67 @@ module gemm_core #(
     reg  [AW-1:0] st_addr;               // 지금 쓸 원소의 주소
     reg  [AW-1:0] st_row;                // 지금 행의 첫 원소 주소
 
-    wire st_fire = wr_valid && wr_ready;
-    wire st_last = (st_r == rows_valid - 1) && (st_c == cols_valid - 1);
+    // STORE pipeline: PE 결과 선택 -> [sel] -> 곱셈 -> [out] -> 반올림, shift, clamp -> 메모리
+    //   각 단은 비어 있거나 이번 클럭에 비워질 때만 새 값을 받는다 (메모리가 멈추면 값을 유지한다)
+    //   register가 두 단이라 STORE는 타일마다 rows_valid*cols_valid + 2 사이클이다
+    reg               st_sent;           // 타일의 모든 결과를 sel로 넘겼다
+    reg               sel_valid;
+    reg               sel_last;
+    reg  [AW-1:0]     sel_addr;
+    reg signed [31:0] sel_acc;
+    reg               out_valid;
+    reg               out_last;
+    reg  [AW-1:0]     out_addr;
+    reg signed [31:0] out_acc;           // INT32 출력용. INT8은 requant 안의 product를 쓴다
 
-    assign wr_valid = (state == ST_STORE);
-    assign wr_addr  = st_addr;
+    wire st_pending = (state == ST_STORE) && !st_sent;
+    wire out_en     = !out_valid || wr_ready;
+    wire sel_fire   = sel_valid && out_en;                 // sel -> out
+    wire st_en      = !sel_valid || out_en;
+    wire st_fire    = st_pending && st_en;                 // PE -> sel
+    wire st_last    = (st_r == rows_valid - 1) && (st_c == cols_valid - 1);
+    wire out_done   = out_valid && wr_ready && out_last;   // 타일의 마지막 결과를 메모리가 받았다
 
-    // 고른 결과 하나를 INT8로 저장할 때만 requant를 거친다 (조합 회로라 사이클이 늘지 않는다)
+    assign wr_valid = out_valid;
+    assign wr_addr  = out_addr;
+
     wire signed [31:0] st_acc = acc_out[(st_r*COLS + st_c)*32 +: 32];
     wire signed [7:0]  st_q;
 
     requant #(.MULT_W(MULT_W))
     u_requant (
-        .acc_in(st_acc),
+        .clk(clk),
+        .en(sel_fire),
+        .acc_in(sel_acc),
         .mult(mult_r),
         .shift(shift_r),
         .q_out(st_q)
     );
 
     assign wr_strb = int8_en_r ? 4'b0001 : 4'b1111;
-    assign wr_data = int8_en_r ? {24'd0, st_q} : st_acc;
+    assign wr_data = int8_en_r ? {24'd0, st_q} : out_acc;
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            sel_valid <= 1'b0;
+            out_valid <= 1'b0;
+        end else begin
+            if (st_en)  sel_valid <= st_pending;
+            if (out_en) out_valid <= sel_valid;
+        end
+
+        if (st_fire) begin
+            sel_addr <= st_addr;
+            sel_last <= st_last;
+            sel_acc  <= st_acc;
+        end
+
+        if (sel_fire) begin
+            out_addr <= sel_addr;
+            out_last <= sel_last;
+            out_acc  <= sel_acc;
+        end
+    end
 
     // 상태 전이
     always @(posedge clk) begin
@@ -305,6 +346,7 @@ module gemm_core #(
                 ST_COMPUTE: begin
                     t <= t + 1'b1;
                     if (t == t_last) begin
+                        st_sent <= 1'b0;
                         st_r    <= 16'd0;
                         st_c    <= 16'd0;
                         st_addr <= c_start;
@@ -316,18 +358,7 @@ module gemm_core #(
                 ST_STORE: begin
                     if (st_fire) begin
                         if (st_last) begin
-                            if (last_tile) begin
-                                state <= ST_DONE;
-                            end else begin
-                                // 다음 타일: j를 먼저 늘리고, 행 끝이면 i로 넘어간다
-                                if (j0 + COLS < n_r) begin
-                                    j0 <= j0 + COLS;
-                                end else begin
-                                    j0 <= 16'd0;
-                                    i0 <= i0 + ROWS;
-                                end
-                                state <= ST_SETUP;
-                            end
+                            st_sent <= 1'b1;
                         end else if (st_c == cols_valid - 1) begin
                             // 다음 행: C의 한 행은 N개 원소
                             st_c    <= 16'd0;
@@ -337,6 +368,22 @@ module gemm_core #(
                         end else begin
                             st_c    <= st_c + 1'b1;
                             st_addr <= st_addr + (1 << c_shift);
+                        end
+                    end
+
+                    // 마지막 결과까지 메모리가 받아야 타일이 끝난다
+                    if (out_done) begin
+                        if (last_tile) begin
+                            state <= ST_DONE;
+                        end else begin
+                            // 다음 타일: j를 먼저 늘리고, 행 끝이면 i로 넘어간다
+                            if (j0 + COLS < n_r) begin
+                                j0 <= j0 + COLS;
+                            end else begin
+                                j0 <= 16'd0;
+                                i0 <= i0 + ROWS;
+                            end
+                            state <= ST_SETUP;
                         end
                     end
                 end

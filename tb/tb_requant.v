@@ -10,10 +10,15 @@ module tb_requant;
     reg signed [7:0] expected;
     wire signed[7:0] q_out;
 
+    reg clk = 1'b0;
+    always #5 clk = ~clk;
+
     integer i, failed;
 
     requant #(.MULT_W(16))
     dut(
+        .clk(clk),
+        .en(1'b1),
         .acc_in(acc_in),
         .mult(mult),
         .shift(shift),
@@ -31,6 +36,7 @@ module tb_requant;
             mult     = vec[i][31:16]; // mult(16)
             shift    = vec[i][12:8] ;
             expected = vec[i][7:0];
+            @(posedge clk);          // 곱셈 결과가 register에 담기는 클럭
             #1;
             if(q_out !== expected) begin
                 failed = failed + 1;

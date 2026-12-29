@@ -18,7 +18,7 @@ def tile_cycles(rv, cv, k, rows, cols, width=1, lat=1):
         "setup": 1,
         "load": (rv + cv) * ceil(k / width) + lat + 1,
         "compute": k + rows + cols - 1,
-        "store": rv * cv,
+        "store": rv * cv + 2,            # STORE pipeline register 두 단
     }
 
 
