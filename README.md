@@ -12,10 +12,10 @@ A Verilog hardware block for the matrix multiplications that dominate LLM infere
 
 | Change | Baseline | Speedup (prefill) | Speedup (decode) | Area |
 |---|---|---|---|---|
-| **4x** PEs (4x4 → 8x8, 1-byte read) | 4x4, 1-byte read | 2.06x | **1.20x** | 2.61x |
-| **16x** read width (1 → 16 bytes, 4x4) | 4x4, 1-byte read | **4.93x** | 4.06x | **1.01x** |
+| **4x** PEs (4x4 → 8x8, 1-byte read) | 4x4, 1-byte read | 2.06x | **1.20x** | 2.46x |
+| **16x** read width (1 → 16 bytes, 4x4) | 4x4, 1-byte read | **4.87x** | 4.00x | **1.00x** |
 
-The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **37%**, to 1.01x.
+The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **37%**.
 
 *Synthetic workloads shaped like LLM prefill and decode (see section 2), RTL simulation with ideal memory. Area after placement.*
 
@@ -90,12 +90,12 @@ Prefill-shaped input, 16-byte read width, in cycles:
 |---|---|---|---|
 | LOAD | 4,352 | 2,112 | 2.06x |
 | COMPUTE | 9,088 | 2,528 | 3.59x |
-| STORE | 2,048 | 2,048 | 1.00x |
-| Total (with control) | 15,617 | 6,721 | **2.32x** |
+| STORE | 2,304 | 2,112 | 1.09x |
+| Total (with control) | 15,873 | 6,785 | **2.34x** |
 
 - **LOAD:** Each tile reads 2x more rows and columns, but there are 4x fewer tiles. Total reads drop by half.
 - **COMPUTE:** Close to 4x. A larger array takes longer to fill and drain.
-- **STORE:** One result is written per cycle, and the size of C does not change.
+- **STORE:** One result is written per cycle, and the size of C does not change. Each tile adds 2 cycles for the pipeline registers, so fewer tiles save a little.
 
 With a 1-byte read path, LOAD takes 85% of the cycles on the 4x4 array, so 4x PEs gives only 2.06x.
 
@@ -108,7 +108,7 @@ With a 1-byte read path, LOAD takes 85% of the cycles on the 4x4 array, so 4x PE
 
 ### Read latency
 
-Raising the read latency from 1 to 16 cycles adds only 2.5% to the total (77,057 → 78,977 cycles, prefill, 4x4, 1-byte read). The core sends a new read every cycle without waiting for the previous one. Two `load_seq` counters track requests and responses separately.
+Raising the read latency from 1 to 16 cycles adds only 2.5% to the total (77,313 → 79,233 cycles, prefill, 4x4, 1-byte read). The core sends a new read every cycle without waiting for the previous one. Two `load_seq` counters track requests and responses separately.
 
 ### Reducing the area cost of a wide read path
 
@@ -116,6 +116,23 @@ Raising the read latency from 1 to 16 cycles adds only 2.5% to the total (77,057
 - **Cause:** Each buffer byte could be written from any of the 16 input positions, which needs large selection logic.
 - **Fix:** Buffers were reorganized into 16-byte words, so each byte has one fixed input position.
 - **Result:** Area dropped by 37%, to 1.01x of the 1-byte version. Cycle counts did not change.
+
+These areas were measured before `requant` was added. With the current core the ratio is 1.00x.
+
+### Pipelining the STORE path
+
+- **Problem:** Adding `requant` put result selection, a 32x16 multiply, rounding, shift and clamp in one cycle. The 8x8 core missed the 10 ns clock by 3.99 ns.
+- **Fix:** Two pipeline registers split the path into three stages: select, multiply, then round, shift and clamp. When memory is not ready, each stage holds its value.
+- **Cost:** 2 more cycles per tile (under 1% on the 8x8, 1-byte prefill test).
+
+| Version (1-byte read) | 4x4 slack | 8x8 slack |
+|---|---|---|
+| No pipeline register | -2.71 ns | -3.99 ns |
+| Register after the multiply | +0.16 ns | -0.55 ns |
+| Same register, multiplier also split in two | +0.45 ns | -0.05 ns |
+| **Registers after select and after multiply (used)** | **+0.80 ns** | **+0.89 ns** |
+
+Splitting the multiplier was not enough, because selecting one of 64 results still shared a cycle with it.
 
 ## 5. Verification and Implementation
 
@@ -128,7 +145,7 @@ Raising the read latency from 1 to 16 cycles adds only 2.5% to the total (77,057
 
 ### Timing
 
-All four configurations (4x4 and 8x8, 1-byte and 16-byte read) met a 10 ns clock (100 MHz) after placement. The worst slack was 1.34 ns, on the buffer read path of the 8x8, 16-byte version.
+All four configurations (4x4 and 8x8, 1-byte and 16-byte read) met a 10 ns clock (100 MHz) after placement, at the typical corner (25C, 1.80 V). The worst slack was 0.80 ns, on the round, shift and clamp stage of the 4x4, 1-byte version.
 
 ## 6. Limitations and Next Steps
 
@@ -136,7 +153,7 @@ All four configurations (4x4 and 8x8, 1-byte and 16-byte read) met a 10 ns clock
 - Speedups assume ideal memory. The cost of external memory is not included.
 - K is limited to 64. There is no K splitting, double buffering or AXI interface.
 - INT8 output uses one scale per command. Per-channel scales are not supported.
-- Area and timing were measured before `requant` was added, so they do not include that block.
+- Timing was checked for setup at the typical corner only. Slow and fast corners and hold were not checked.
 - Buffers are flip-flops, not SRAM. Results are before clock tree and routing, and power was not analyzed.
 
 **Next steps** (8x8, 16-byte read, prefill; estimated with the cycle model, not measured)
