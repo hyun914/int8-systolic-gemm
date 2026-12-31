@@ -237,22 +237,22 @@ module gemm_core #(
     //   각 단은 비어 있거나 이번 클럭에 비워질 때만 새 값을 받는다 (메모리가 멈추면 값을 유지한다)
     //   register가 두 단이라 STORE는 타일마다 rows_valid*cols_valid + 2 사이클이다
     reg               st_sent;           // 타일의 모든 결과를 sel로 넘겼다
-    reg               sel_valid;
-    reg               sel_last;
-    reg  [AW-1:0]     sel_addr;
-    reg signed [ACC_W-1:0] sel_acc;
     reg               out_valid;
     reg               out_last;
     reg  [AW-1:0]     out_addr;
     reg signed [ACC_W-1:0] out_acc;      // INT32 출력용. INT8은 requant 안의 product를 쓴다
+    reg               sel_valid;
+    reg               sel_last;
+    reg  [AW-1:0]     sel_addr;
+    reg signed [ACC_W-1:0] sel_acc;
 
     wire st_pending = (state == ST_STORE) && !st_sent;
     wire out_en     = !out_valid || wr_ready;
     wire sel_fire   = sel_valid && out_en;                 // sel -> out
     wire st_en      = !sel_valid || out_en;
     wire st_fire    = st_pending && st_en;                 // PE -> sel
-    wire st_last    = (st_r == rows_valid - 1) && (st_c == cols_valid - 1);
     wire out_done   = out_valid && wr_ready && out_last;   // 타일의 마지막 결과를 메모리가 받았다
+    wire st_last    = (st_r == rows_valid - 1) && (st_c == cols_valid - 1);
 
     assign wr_valid = out_valid;
     assign wr_addr  = out_addr;
