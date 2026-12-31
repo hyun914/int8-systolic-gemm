@@ -1,6 +1,6 @@
 # INT8 Systolic GEMM Core
 
-A Verilog hardware block for the matrix multiplications that dominate LLM inference, taken from RTL design through verification, synthesis and placement.
+A Verilog hardware block for the matrix multiplications that dominate LLM inference, taken from RTL design through verification, synthesis, placement, and routing of the 4x4 core.
 
 *Personal project, Oct 2026 to present*
 
@@ -19,7 +19,7 @@ The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **
 
 *Synthetic workloads shaped like LLM prefill and decode (see section 2), RTL simulation with ideal memory. Area after placement.*
 
-**Tools:** Icarus Verilog 12 (simulation), Verilator (lint), Yosys (synthesis), OpenROAD (placement), OpenSTA (timing), Sky130 HD library
+**Tools:** Icarus Verilog 12 (simulation), Verilator (lint), Yosys (synthesis), OpenROAD (placement, clock tree, routing), OpenSTA (timing), Sky130 HD library
 
 ## 2. Motivation and Test Setup
 
@@ -136,6 +136,17 @@ Splitting the multiplier was not enough, because selecting one of 64 results sti
 
 These slacks were measured with 32-bit accumulators, before the change below.
 
+The figure shows the clock period that each flip-flop or output port needs. Both versions are 8x8 cores with 22-bit accumulators, synthesized for a 5 ns target and measured after placement at the typical corner. Neither meets 5 ns, so the figure shows where each part reaches its limit. The "before" version is the current core with the two registers removed.
+
+![Clock period needed by each endpoint, before and after the STORE registers](images/period_distribution.png)
+
+- **Before:** Only 8 of 11,136 endpoints, the INT8 result bits, need more than 7 ns. They limit the whole core to 66 MHz.
+- **After:** Every endpoint needs 6.9 ns or less, so the limit rises to 145 MHz.
+- **Why 15.2 ns here but 3.99 ns over 10 ns in the table:** The output delay is 20% of the clock period, so it grows with the period. The 11.99 ns path in the table needs 11.99 / 0.8 = 15.0 ns. The rest comes from the different accumulator width and clock target.
+- **Why stop here:** Tile control, buffer reads, the multiply and the PEs now need 6.0 to 6.2 ns. Splitting the slowest path again would gain only about 10%.
+
+The path data and the scripts behind the figure are in `analysis/period/`.
+
 ### Sizing the accumulator
 
 - **Problem:** Each PE kept its sum in 32 bits, but 22 bits are enough for K ≤ 64.
@@ -163,7 +174,22 @@ Simulation and lint passed in both versions. The problem was visible only in the
 
 ### Timing
 
-All four configurations (4x4 and 8x8, 1-byte and 16-byte read) met a 10 ns clock (100 MHz) after placement, at the typical corner (25C, 1.80 V). The worst slack was 0.37 ns, on the round, shift and clamp stage of the 4x4, 1-byte version.
+**After placement, 10 ns (100 MHz), typical corner:** All four configurations (4x4 and 8x8, 1-byte and 16-byte read) met setup. The worst slack was 0.37 ns, on the round, shift and clamp stage of the 4x4, 1-byte version.
+
+**After routing, 20 ns (50 MHz), three corners:** The 4x4, 1-byte core was also taken through clock tree and routing.
+
+| Worst slack | Slow (100C, 1.60 V) | Typical (25C, 1.80 V) | Fast (-40C, 1.95 V) |
+|---|---|---|---|
+| Setup | +0.07 ns | +7.75 ns | +10.83 ns |
+| Hold | +0.90 ns | +0.43 ns | +0.27 ns |
+
+The tightest path ends at an output port. The worst slow-corner setup slack between flip-flops is +3.78 ns.
+
+There were no setup, hold, slew, capacitance, DRC or antenna violations.
+
+- **Problem:** In the first routed version, the result output missed setup by 1.99 ns at the slow corner.
+- **Cause:** The output constraint assumes an ideal clock, but the clock tree delays the core's clock by about 1.8 ns. With that delay included on both sides, the path was still 0.24 ns too slow.
+- **Fix:** The first run was optimized for the typical corner only. Optimizing for all three corners from floorplan to routing, with a 10% margin on slew and capacitance, removed the violations with 0.9% more area. The RTL and the constraints did not change.
 
 ## 6. Limitations and Next Steps
 
@@ -171,8 +197,9 @@ All four configurations (4x4 and 8x8, 1-byte and 16-byte read) met a 10 ns clock
 - Speedups assume ideal memory. The cost of external memory is not included.
 - K is limited to 64. There is no K splitting, double buffering or AXI interface.
 - INT8 output uses one scale per command. Per-channel scales are not supported.
-- Timing was checked for setup at the typical corner only. Slow and fast corners and hold were not checked.
-- Buffers are flip-flops, not SRAM. Results are before clock tree and routing, and power was not analyzed.
+- Only the 4x4, 1-byte core at 20 ns was routed and checked at three corners. The check used one wire RC condition and no clock uncertainty, so the 0.07 ns slack on the output path leaves no room for clock jitter.
+- The 10 ns results are for setup after placement at the typical corner. At the slow corner, the 8x8, 1-byte core missed 10 ns by 8.38 ns.
+- Buffers are flip-flops, not SRAM. Power was not analyzed.
 
 **Next steps** (8x8, 16-byte read, prefill; estimated with the cycle model, not measured)
 
@@ -191,9 +218,10 @@ python scripts/run_core_tests.py --int8
 python scripts/run_requant_tests.py
 ```
 
-Lint, area and timing (need Docker; synthesis takes about 30 minutes):
+Lint, area and timing (need Docker; synthesis takes about 30 minutes, routing about 2 hours):
 
 ```bash
 python scripts/run_lint.py
 python scripts/run_synth.py
+python scripts/run_route.py
 ```
