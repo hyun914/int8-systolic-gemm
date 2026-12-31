@@ -12,14 +12,14 @@ A Verilog hardware block for the matrix multiplications that dominate LLM infere
 
 | Change | Baseline | Speedup (prefill) | Speedup (decode) | Area |
 |---|---|---|---|---|
-| **4x** PEs (4x4 → 8x8, 1-byte read) | 4x4, 1-byte read | 2.06x | **1.20x** | 2.46x |
+| **4x** PEs (4x4 → 8x8, 1-byte read) | 4x4, 1-byte read | 2.06x | **1.20x** | 2.35x |
 | **16x** read width (1 → 16 bytes, 4x4) | 4x4, 1-byte read | **4.87x** | 4.00x | **1.00x** |
 
-The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **37%**.
+The first 16-byte version used 1.60x area. Reorganizing the buffers cut it by **37%**. Sizing the accumulators to 22 bits later cut the 8x8 core by another **15%**.
 
 *Synthetic workloads shaped like LLM prefill and decode (see section 2), RTL simulation with ideal memory. Area after placement.*
 
-**Tools:** Icarus Verilog 12 (simulation), Yosys (synthesis), OpenROAD (placement), OpenSTA (timing), Sky130 HD library
+**Tools:** Icarus Verilog 12 (simulation), Verilator (lint), Yosys (synthesis), OpenROAD (placement), OpenSTA (timing), Sky130 HD library
 
 ## 2. Motivation and Test Setup
 
@@ -57,7 +57,7 @@ A third input, (7, 13, 29), is not an AI workload. It checks tiles that do not f
 
 ![GEMM core FSM and architecture](images/architecture.png)
 
-Each result leaves the array as INT32. `int8_en` selects whether it is written as is or converted to INT8 by `requant` first.
+Each result leaves the array as a 22-bit sum. `int8_en` selects whether it is sign-extended and written as INT32, or converted to INT8 by `requant` first.
 
 The core splits the output C into tiles of the array size. For each tile it runs LOAD → COMPUTE → STORE in order.
 
@@ -66,17 +66,17 @@ The core splits the output C into tiles of the array size. For each tile it runs
 | `load_seq` | Generates the read order for A and B |
 | `bank_buffer` | Holds one tile of A (per row) and B (per column) |
 | `edge_feeder` | Delays each row and column so matching values meet in the same PE |
-| `systolic_array`, `PE` | INT8 multiply, INT32 accumulate |
-| `requant` | Scales, rounds and clamps an INT32 result to INT8 before the write |
+| `systolic_array`, `PE` | INT8 multiply, 22-bit accumulate |
+| `requant` | Scales, rounds and clamps a sum to INT8 before the write |
 | `gemm_core` | State machine, tile control, result write |
 
 **Output-stationary dataflow**
 
-- Benefit: INT32 sums stay inside each PE. Only INT8 data moves between PEs, and no separate accumulator memory is needed.
+- Benefit: The wide sums stay inside each PE. Only INT8 data moves between PEs, and no separate accumulator memory is needed.
 - Cost in this core: A and B are read again for every tile.
 - Alternative: a weight-stationary array keeps B in the PEs and reuses it for many tokens, which can suit prefill. It needs extra storage for partial sums, and in decode each loaded weight is used only once.
 
-**Accumulator width:** The worst-case sum is (-128) x (-128) x 64 = 2^20, which needs 22 bits. INT32 cannot overflow for K ≤ 64.
+**Accumulator width:** The worst-case sum is (-128) x (-128) x 64 = 2^20, which needs 22 bits. The width is derived from the maximum K (`16 + log2(K_MAX)`), so it cannot overflow for K ≤ 64.
 
 **Output format:** Each command selects INT32 or INT8 output. INT8 output writes 4x less data. The cycle count is the same, because one result is still written per cycle.
 
@@ -134,6 +134,23 @@ These areas were measured before `requant` was added. With the current core the 
 
 Splitting the multiplier was not enough, because selecting one of 64 results still shared a cycle with it.
 
+These slacks were measured with 32-bit accumulators, before the change below.
+
+### Sizing the accumulator
+
+- **Problem:** Each PE kept its sum in 32 bits, but 22 bits are enough for K ≤ 64.
+- **First result:** With 22-bit accumulators each PE became 25% smaller, but the control and STORE logic of the 8x8 core grew by 58%.
+- **Cause:** The result was cut out of one long vector at `index * 22`. Because 22 is not a power of two, Yosys built a general shifter instead of a multiplexer.
+- **Fix:** The vector is first split into one word per PE, and the index selects a word. Results and cycle counts did not change.
+
+| Area after placement (1-byte read) | 4x4 | 8x8 |
+|---|---|---|
+| 32-bit accumulators | 345,035 um² | 848,743 um² |
+| 22-bit, select by bit position | 320,840 um² (-7.0%) | 777,016 um² (-8.5%) |
+| **22-bit, select by word (used)** | **306,787 um² (-11.1%)** | **719,948 um² (-15.2%)** |
+
+Simulation and lint passed in both versions. The problem was visible only in the area of each module.
+
 ## 5. Verification and Implementation
 
 ### Verification
@@ -142,10 +159,11 @@ Splitting the multiplier was not enough, because selecting one of 64 results sti
 - Every measured cycle count matches the cycle model exactly.
 - Tested on 2x3, 4x4 and 8x8 cores, with read latency 1 to 16, read width 1 to 16 bytes, and random memory stalls.
 - Bugs were injected on purpose to check that the testbenches catch them.
+- Verilator lint reports no new warnings. Reviewed warnings are listed with a reason in `scripts/lint_waiver.vlt`.
 
 ### Timing
 
-All four configurations (4x4 and 8x8, 1-byte and 16-byte read) met a 10 ns clock (100 MHz) after placement, at the typical corner (25C, 1.80 V). The worst slack was 0.80 ns, on the round, shift and clamp stage of the 4x4, 1-byte version.
+All four configurations (4x4 and 8x8, 1-byte and 16-byte read) met a 10 ns clock (100 MHz) after placement, at the typical corner (25C, 1.80 V). The worst slack was 0.37 ns, on the round, shift and clamp stage of the 4x4, 1-byte version.
 
 ## 6. Limitations and Next Steps
 
@@ -173,8 +191,9 @@ python scripts/run_core_tests.py --int8
 python scripts/run_requant_tests.py
 ```
 
-Area and timing (needs Docker, about 30 minutes):
+Lint, area and timing (need Docker; synthesis takes about 30 minutes):
 
 ```bash
+python scripts/run_lint.py
 python scripts/run_synth.py
 ```
