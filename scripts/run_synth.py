@@ -71,18 +71,25 @@ tee -o build/syn/{name}_area.txt stat -liberty {LIB}
     return parse_area((SYN / f"{name}_area.txt").read_text(encoding="utf-8"), rows, cols)
 
 
+def module_name(name):
+    """Yosys가 붙인 이름에서 원래 모듈 이름을 꺼낸다: \\PE, $paramod\\PE\\ACC_W=..., $paramod$<hash>\\PE"""
+    parts = name.split("\\")
+    return parts[1] if name.startswith("$paramod\\") else parts[-1]
+
+
 def parse_area(text, rows, cols):
     """stat -liberty 출력에서 전체 면적과 묶음별 면적 (PE 배열, bank 버퍼, 제어)을 꺼낸다."""
     modules = {}
-    for name, area in re.findall(r"Chip area for module '([^']+)': ([\d.]+)", text):
-        modules[name.split("\\")[-1]] = float(area)
+    for name, area in re.findall(r"Chip area for module '(.+)': ([\d.]+)", text):
+        modules[module_name(name)] = float(area)
     top = float(re.findall(r"Chip area for top module '[^']+': ([\d.]+)", text)[-1])
     seq = float(re.findall(r"used for sequential elements: ([\d.]+)", text)[-1])
 
     # 최상위 바로 아래 인스턴스 수: 최상위 셀 목록 끝의 "N submodules" 다음 줄들
     counts = {}
     tail = text.split("submodules")[-1]
-    for count, name in re.findall(r"^\s+(\d+)\s+\S+\s+\S*\\(\w+)\s*$", tail, re.M):
+    for count, name in re.findall(r"^\s+(\d+)\s+\S+\s+(\S*\\\S+)\s*$", tail, re.M):
+        name = module_name(name)
         counts[name] = counts.get(name, 0) + int(count)
 
     pe = rows * cols * modules["PE"]
