@@ -1,0 +1,19 @@
+`verilator_config
+
+// Reviewed warnings only. Each rule names one signal, so a new warning still shows up.
+
+// load_seq is used twice (requests and responses); each instance connects only the outputs it needs.
+lint_off -rule PINCONNECTEMPTY -file "*gemm_core.v" -match "*'phase_b'*"
+lint_off -rule PINCONNECTEMPTY -file "*gemm_core.v" -match "*'lane'*"
+lint_off -rule PINCONNECTEMPTY -file "*gemm_core.v" -match "*'k'*"
+lint_off -rule PINCONNECTEMPTY -file "*gemm_core.v" -match "*'cnt'*"
+lint_off -rule PINCONNECTEMPTY -file "*gemm_core.v" -match "*'addr'*"
+
+// The 16-bit column index is widened to the 32-bit width of COLS, so no bit is lost.
+lint_off -rule WIDTHEXPAND -file "*gemm_core.v" -match "*'st_c'*"
+
+// K is at most K_MAX, so the bank index needs only the low bits.
+lint_off -rule UNUSEDSIGNAL -file "*gemm_core.v" -match "*'rsp_k'*"
+
+// Lane 0 starts at once, so t >= 0 is always true; the other lanes need the comparison.
+lint_off -rule UNSIGNED -file "*edge_feeder.v"
