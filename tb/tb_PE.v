@@ -6,6 +6,7 @@
 // posedge에서 연산 시작 -> 실제 출력과 예상값을 비교
 
 module tb_PE; // 내부에서 입력 생성하므로 외부 입출력 포트 필요 x
+    localparam ACC_W = 22;       // PE 누산기 폭
     
     
     // tb가 값을 직접 대입해서 DUT를 제어하는 신호
@@ -22,13 +23,13 @@ module tb_PE; // 내부에서 입력 생성하므로 외부 입출력 포트 필
     wire signed [7:0] b_out;
     wire a_valid_out;
     wire b_valid_out;
-    wire signed [31:0] acc_out;
+    wire signed [ACC_W-1:0] acc_out;
 
     // 지금까지 검사를 통과한 테스트의 갯수를 저장하는 TB 변수
     integer checks;
 
     // dut: 검증할 PE 회로를 TB 안에 배치하고 신호 연결
-    PE dut(
+    PE #(.ACC_W(ACC_W)) dut(
         .clk(clk),
         .rst_n(rst_n),
         .clear(clear),

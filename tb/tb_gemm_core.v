@@ -32,6 +32,7 @@ module tb_gemm_core;
     localparam    K_MAX     = 64;
     localparam    AW        = 16;
     localparam    MEM_BYTES = 1 << AW;
+    localparam    ACC_W     = 16 + $clog2(K_MAX);   // PE 누산기 폭 (gemm_core와 같은 식)
     localparam    MAX_CMDS  = 8;
     localparam    CW        = 9;            // 명령 하나의 값 개수
 
@@ -200,13 +201,13 @@ module tb_gemm_core;
                         else
                             exp_word = {mem_expect[exp_addr + 3], mem_expect[exp_addr + 2],
                                         mem_expect[exp_addr + 1], mem_expect[exp_addr]};
-                        if (dut.acc_out[(pr*COLS + pc)*32 +: 32] !== exp_word)
+                        if ($signed(dut.acc_out[(pr*COLS + pc)*ACC_W +: ACC_W]) !== $signed(exp_word))
                             $fatal(1, "FAIL store before compute finished: PE(%0d,%0d) acc=%0d expected=%0d in tile i0=%0d j0=%0d",
-                                   pr, pc, $signed(dut.acc_out[(pr*COLS + pc)*32 +: 32]),
+                                   pr, pc, $signed(dut.acc_out[(pr*COLS + pc)*ACC_W +: ACC_W]),
                                    $signed(exp_word), dut.i0, dut.j0);
-                    end else if (dut.acc_out[(pr*COLS + pc)*32 +: 32] !== 32'd0) begin
+                    end else if (dut.acc_out[(pr*COLS + pc)*ACC_W +: ACC_W] !== {ACC_W{1'b0}}) begin
                         $fatal(1, "FAIL padding PE(%0d,%0d) acc=%0d in tile i0=%0d j0=%0d",
-                               pr, pc, $signed(dut.acc_out[(pr*COLS + pc)*32 +: 32]),
+                               pr, pc, $signed(dut.acc_out[(pr*COLS + pc)*ACC_W +: ACC_W]),
                                dut.i0, dut.j0);
                     end
                 end

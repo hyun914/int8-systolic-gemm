@@ -14,6 +14,7 @@ module tb_array;
     parameter ROWS = 4;
     parameter COLS = 4;
     parameter K    = 8;
+    parameter ACC_W = 22;           // PE 누산기 폭 (K 최대 64 기준)
 
     // 마지막 MAC이 일어나는 사이클 번호와, 한 타일의 연산 사이클 수
     localparam T_LAST = K + ROWS + COLS - 3;
@@ -31,7 +32,7 @@ module tb_array;
     reg  [COLS-1:0]         b_valid_in;
 
     // DUT 출력
-    wire [ROWS*COLS*32-1:0] acc_out;
+    wire [ROWS*COLS*ACC_W-1:0] acc_out;
 
     // 행렬 저장 공간 (row-major, 원소 하나가 배열 칸 하나)
     reg [7:0]  A_mem [0:ROWS*K-1];      // A[r][k] = A_mem[r*K + k]
@@ -43,7 +44,8 @@ module tb_array;
 
     systolic_array #(
         .ROWS(ROWS),
-        .COLS(COLS)
+        .COLS(COLS),
+        .ACC_W(ACC_W)
     ) dut (
         .clk(clk),
         .rst_n(rst_n),
@@ -59,12 +61,12 @@ module tb_array;
     initial clk = 1'b0;
     always #5 clk = ~clk;
 
-    // PE(r,c)의 누산값을 acc_out에서 꺼낸다 (row-major, 32비트 signed)
+    // PE(r,c)의 누산값을 acc_out에서 꺼낸다 (row-major, ACC_W비트 signed를 32비트로 부호확장)
     function signed [31:0] acc;
         input integer r;
         input integer c;
         begin
-            acc = acc_out[(r*COLS + c)*32 +: 32];
+            acc = $signed(acc_out[(r*COLS + c)*ACC_W +: ACC_W]);
         end
     endfunction
 

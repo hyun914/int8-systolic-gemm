@@ -6,6 +6,7 @@
 module tb_array_2x2;
     localparam  ROWS = 2;
     localparam  COLS = 2;
+    localparam  ACC_W = 22;      // PE 누산기 폭
 
 
     // TB가 값을 넣는 신호. DUT 입력이 됨
@@ -20,7 +21,7 @@ module tb_array_2x2;
     reg [COLS-1:0]          b_valid_in;
 
     // DUT 가 내보내는 신호 (DUT 출력)
-    wire [ROWS*COLS*32-1:0] acc_out;
+    wire [ROWS*COLS*ACC_W-1:0] acc_out;
 
     // 통과한 step 수
     integer checks;
@@ -30,7 +31,8 @@ module tb_array_2x2;
     // 검증할 systolic array 회로를 하나 꺼낸다.
     systolic_array #(
         .ROWS(ROWS),
-        .COLS(COLS)
+        .COLS(COLS),
+        .ACC_W(ACC_W)
     ) dut(
         .clk(clk),
         .rst_n(rst_n),
@@ -50,12 +52,12 @@ module tb_array_2x2;
     // PE(r,c)의 누산값 acc을 acc_out에서 꺼낸다 (row-major, signed 32b)
     // PE 특정 값을 위치로 읽게 해줌 (r,c)
     function signed [31:0] acc;
-    // acc(1,0) -> acc_out[95:64]를 signed 값으로 돌려줌
+    // acc(1,0) -> acc_out[65:44]를 signed 값으로 돌려줌
     // signed 32b 값을 돌려주는 function. 
         input integer r;
         input integer c;
         begin
-            acc = acc_out[(r*COLS + c)*32 +: 32]; // +: -> 시작 비트부터 위로 32 비트만큼 잘라냄
+            acc = $signed(acc_out[(r*COLS + c)*ACC_W +: ACC_W]); // +: -> 시작 비트부터 위로 ACC_W 비트만큼 잘라냄
         end
     endfunction
 

@@ -2,7 +2,9 @@
 `timescale 1ns/1ps
 
 
-module PE(
+module PE #(
+    parameter ACC_W = 22          // 누산기 폭: INT8 곱 16비트 + log2(최대 누산 횟수 64)
+)(
     input wire                  clk,
     input wire                  rst_n,
     input wire                  clear,
@@ -15,15 +17,15 @@ module PE(
     output reg signed [7:0]     b_out,
     output reg                  a_valid_out,
     output reg                  b_valid_out,
-    output reg signed [31:0]    acc_out
+    output reg signed [ACC_W-1:0] acc_out
     
     );
 
     wire signed [15:0] product; // int8 x int 8 
-    wire signed [31:0] product_ext;
+    wire signed [ACC_W-1:0] product_ext;
 
     assign product = a_in * b_in; // 16b mul output
-    assign product_ext = {{16{product[15]}}, product}; // extension. 부호확장
+    assign product_ext = {{(ACC_W-16){product[15]}}, product}; // extension. 부호확장
 
     always @(posedge clk)begin
         if(!rst_n || clear) begin
@@ -31,7 +33,7 @@ module PE(
             b_out       <= 8'sd0;
             a_valid_out <= 1'b0;
             b_valid_out <= 1'b0;
-            acc_out     <= 32'sd0;
+            acc_out     <= {ACC_W{1'b0}};
         end else begin //전달 reg가 A,B와 Valid를 함께 저장
             a_out <= a_in;
             b_out <= b_in;
@@ -43,5 +45,3 @@ module PE(
         end
     end
 endmodule
-
-

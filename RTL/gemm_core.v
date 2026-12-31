@@ -43,6 +43,9 @@ module gemm_core #(
     localparam BAW = $clog2(K_MAX);      // bank 칸 주소 폭
     localparam LW  = $clog2(RD_BYTES);   // bank word 안 바이트 번호 폭 (RD_BYTES는 2의 거듭제곱)
 
+    // 누산기 폭: INT8 곱 16비트를 최대 K_MAX번 더해도 overflow가 없는 폭 (K_MAX = 64이면 22)
+    localparam ACC_W = 16 + $clog2(K_MAX);
+
     // 상태 흐름: IDLE -> SETUP -> LOAD -> COMPUTE -> STORE -> (다음 타일이면 SETUP, 마지막 타일이면 DONE) -> IDLE
     localparam [2:0] ST_IDLE    = 3'd0,  // 명령을 기다린다
                      ST_SETUP   = 3'd1,  // 타일 시작: 누산기 clear, load_seq 초기화 (1사이클)
@@ -211,9 +214,9 @@ module gemm_core #(
         .valid_out(b_valid)
     );
 
-    wire [ROWS*COLS*32-1:0] acc_out;
+    wire [ROWS*COLS*ACC_W-1:0] acc_out;
 
-    systolic_array #(.ROWS(ROWS), .COLS(COLS))
+    systolic_array #(.ROWS(ROWS), .COLS(COLS), .ACC_W(ACC_W))
     u_array (
         .clk(clk),
         .rst_n(rst_n),
@@ -237,11 +240,11 @@ module gemm_core #(
     reg               sel_valid;
     reg               sel_last;
     reg  [AW-1:0]     sel_addr;
-    reg signed [31:0] sel_acc;
+    reg signed [ACC_W-1:0] sel_acc;
     reg               out_valid;
     reg               out_last;
     reg  [AW-1:0]     out_addr;
-    reg signed [31:0] out_acc;           // INT32 출력용. INT8은 requant 안의 product를 쓴다
+    reg signed [ACC_W-1:0] out_acc;      // INT32 출력용. INT8은 requant 안의 product를 쓴다
 
     wire st_pending = (state == ST_STORE) && !st_sent;
     wire out_en     = !out_valid || wr_ready;
@@ -254,10 +257,18 @@ module gemm_core #(
     assign wr_valid = out_valid;
     assign wr_addr  = out_addr;
 
-    wire signed [31:0] st_acc = acc_out[(st_r*COLS + st_c)*32 +: 32];
+    // PE별로 나눈 뒤 번호로 고른다. acc_out을 변하는 위치에서 바로 자르면 mux 대신 큰 shifter로 합성된다
+    wire signed [ACC_W-1:0] acc_pe [0:ROWS*COLS-1];
+    genvar p;
+    generate
+        for (p = 0; p < ROWS*COLS; p = p + 1) begin : g_acc
+            assign acc_pe[p] = acc_out[p*ACC_W +: ACC_W];
+        end
+    endgenerate
+    wire signed [ACC_W-1:0] st_acc = acc_pe[st_r*COLS + st_c];
     wire signed [7:0]  st_q;
 
-    requant #(.MULT_W(MULT_W))
+    requant #(.MULT_W(MULT_W), .IN_W(ACC_W))
     u_requant (
         .clk(clk),
         .en(sel_fire),
@@ -268,7 +279,7 @@ module gemm_core #(
     );
 
     assign wr_strb = int8_en_r ? 4'b0001 : 4'b1111;
-    assign wr_data = int8_en_r ? {24'd0, st_q} : out_acc;
+    assign wr_data = int8_en_r ? {24'd0, st_q} : {{(32-ACC_W){out_acc[ACC_W-1]}}, out_acc};
 
     always @(posedge clk) begin
         if (!rst_n) begin
